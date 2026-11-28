@@ -57,7 +57,11 @@ export function route(
  *   1. same category (best match)
  *   2. same tier (other categories in the same cost band)
  *   3. the other tier (escalate L1→L2 or de-escalate L2→L1) as last resort
- * so a 429/5xx can be retried against the next-best option.
+ *
+ * Within the chain, providers that speak to a *different* upstream base_url
+ * are tried before other providers of the same base_url. This means a 429 from
+ * one vendor immediately falls through to the next vendor rather than burning
+ * retries on the vendor that is already rate-limiting us.
  */
 export function fallbackChain(
   decision: RouteDecision,
@@ -79,14 +83,42 @@ export function fallbackChain(
     .sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100));
 
   const seen = new Set<string>();
-  const chain: ProviderConfig[] = [];
+  const ordered: ProviderConfig[] = [];
   for (const p of [...sameCategory, ...sameTier, ...otherTierProviders]) {
     if (!seen.has(p.name)) {
       seen.add(p.name);
-      chain.push(p);
+      ordered.push(p);
     }
   }
-  return chain;
+
+  // Re-order so that each base_url is tried once before any base_url is retried.
+  return interleaveByBaseUrl(ordered);
+}
+
+/**
+ * Given a list of providers, return a new list where providers are ordered so
+ * that we visit each distinct base_url once before revisiting any base_url.
+ * E.g. [A1, A2, B1, B2, C1] → [A1, B1, C1, A2, B2].
+ */
+function interleaveByBaseUrl(providers: ProviderConfig[]): ProviderConfig[] {
+  // Bucket providers by base_url, preserving first-seen order of buckets.
+  const buckets = new Map<string, ProviderConfig[]>();
+  for (const p of providers) {
+    const arr = buckets.get(p.base_url) ?? [];
+    arr.push(p);
+    buckets.set(p.base_url, arr);
+  }
+  const result: ProviderConfig[] = [];
+  let placed = 0;
+  while (placed < providers.length) {
+    for (const arr of buckets.values()) {
+      if (arr.length > 0) {
+        result.push(arr.shift()!);
+        placed++;
+      }
+    }
+  }
+  return result;
 }
 
 export function escalate(tier: Tier): Tier | null {
