@@ -229,6 +229,104 @@ v24.14.1
 
 ---
 
+## Task 2：启动 DSH Web
+
+> 对应计划 `2026-11-28-mvp1-foundation.md` → **Task 2：安装并启动 DSH，跑通本地对话**。
+
+### Step 1：启动命令与实际输出
+
+先查看 web 应用自身参数（确认不会因缺参数而卡在交互询问）：
+
+```powershell
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --help
+```
+
+输出（节选）：
+
+```text
+Usage: dsh --profile web [options]
+
+Serve the DeepSeek Harness browser UI.
+
+Options:
+  --host <host>                  bind address: one concrete IPv4 or IPv6 literal
+                                 of a local interface; wildcard addresses are
+                                 rejected
+  --no-open                      do not open the Web UI in the default browser
+  --port <port>                  listen port; pass 0 to let the OS pick a free one
+  --public-url <url>             advertise this HTTP(S) root in the printed,
+                                 opened, runtime-context, and DSH_WEB_URL forms
+  --trusted-host <authority...>  extra authority the /api browser-trust fence
+                                 accepts (host or host:port; repeatable)
+  --tls-cert <file>              PEM server certificate chain; requires --tls-key
+  --tls-key <file>               unencrypted PEM private key; requires --tls-cert
+```
+
+启动命令（长驻前台进程；本次用 `--no-open` 以免自动弹出浏览器）：
+
+```powershell
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open
+```
+
+实际输出：
+
+```text
+dsh web: http://127.0.0.1:3080/?token=<本机一次性访问令牌>
+```
+
+**结果：** 默认端口为 `3080`（与计划预期一致，无需改端口）。启动后会打印带一次性 `token` 查询参数的本地地址。
+
+### Step 2：验证 Web UI 可访问（含信任围栏检查）
+
+不带 token 请求首页：
+
+```powershell
+Invoke-WebRequest -Uri "http://127.0.0.1:3080/" -UseBasicParsing
+```
+
+输出：
+
+```text
+ERR: 响应状态代码未指示成功: 401 (Unauthorized)。
+```
+
+带 token 请求首页：
+
+```powershell
+Invoke-WebRequest -Uri "http://127.0.0.1:3080/?token=<令牌>" -UseBasicParsing
+```
+
+输出：
+
+```text
+STATUS: 200
+LEN: 41120
+<title>DeepSeek Harness</title>
+```
+
+**结果：** 无 token 返回 `401`（`/api` 浏览器信任围栏生效，符合预期）；带 token 返回 `200`，页面标题为 `DeepSeek Harness`。Web UI 服务正常。
+
+### Step 3：记录启动方式
+
+- 启动命令：`npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open`
+- 监听地址：`127.0.0.1:3080`（仅本机回环）
+- 访问地址：终端打印的 `http://127.0.0.1:3080/?token=<令牌>`（令牌每次启动重新生成，不写入仓库）
+- 停止方式：在运行该命令的终端按 `Ctrl+C`
+
+> 说明：`?token=` 中的令牌是**本机一次性访问凭据**，仅用于打通浏览器与本地服务；出于安全考虑，本文件只记录其形式，不记录真实值。
+
+### Step 4：浏览器操作（需人工完成）
+
+以下步骤需要用户在本机浏览器完成，非命令行可代劳：
+
+1. 打开上一步打印的 `http://127.0.0.1:3080/?token=<令牌>`；
+2. 按页面提示添加并选中工作目录 `d:\DaFeiYu`；
+3. 接入模型供应商并完成一次对话（见 Task 3）。
+
+**状态：待用户在浏览器中完成。**
+
+---
+
 ## 遇到的问题
 
 1. **Step 1 首次失败（已解决）**：`npx -y @deepseek-ai/dsh@0.2.2-rc.5 --help` 退出码 1，报 `ETARGET / notarget No matching version found for commander@^15.0.0`。
