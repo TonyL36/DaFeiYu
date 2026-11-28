@@ -1,0 +1,240 @@
+# DSH 安装留痕 · 2026-11-28
+
+对应计划：`docs/superpowers/plans/2026-11-28-mvp1-foundation.md` → **Task 1：记录 DSH 侦察结果**。
+
+**本机环境**
+
+- 操作系统：Windows（终端 PowerShell）
+- 工作目录：`d:\DaFeiYu`
+- Node：`v24.14.1`
+- npm registry：`https://registry.npmmirror.com`
+
+> 说明：DSH 为开发者预览版，本文件如实记录命令的**真实输出**。若命令失败，按实际结果记录，不做任何补写。
+
+---
+
+## Step 1：查看 DSH CLI 帮助并记录
+
+命令：
+
+```powershell
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 --help
+```
+
+实际输出（**失败**，退出码 1）：
+
+```text
+npm error code ETARGET
+npm error notarget No matching version found for commander@^15.0.0.
+npm error notarget In most cases you or one of your dependencies are requesting
+npm error notarget a package version that doesn't exist.
+npm error A complete log of this run can be found in: C:\Users\Dell\AppData\Local\npm-cache\_logs\2026-11-28T07_02_04_212Z-debug-0.log
+```
+
+**结果：** 未打印任何 `dsh --help` 帮助内容。命令在安装依赖阶段即失败，`--help` 未被执行。
+
+> ⚠️ **本节初次记录时得出的「上游依赖问题」结论已被推翻，正确原因见下方「Step 1 复盘：真实原因与修复」。** 原始失败输出保留在上方，作为排查过程留痕。
+
+### 失败原因诊断（初次排查，结论有误，保留备查）
+
+初次排查的判断依据：
+
+- 配置的 registry 为淘宝镜像 `https://registry.npmmirror.com`，`npm view` 返回其缺少 `commander@15.x`；
+- 改用官方 registry 复核，`npm view` 同样报 E404；
+- 据此（**错误地**）推断为「DSH 声明的 `commander@^15.0.0` 在 npm 上不存在」。
+
+诊断命令 1：
+
+```powershell
+npm config get registry
+```
+
+输出：
+
+```text
+https://registry.npmmirror.com
+```
+
+诊断命令 2：
+
+```powershell
+npm view commander@15.0.0 version
+```
+
+输出（**失败**，退出码 1）：
+
+```text
+npm error code E404
+npm error 404 No match found for version 15.0.0
+npm error 404
+npm error 404  The requested resource 'commander@15.0.0' could not be found or you do not have permission to access it.
+npm error 404
+npm error 404 Note that you can also install from a
+npm error 404 tarball, folder, http url, or git url.
+npm error A complete log of this run can be found in: C:\Users\Dell\AppData\Local\npm-cache\_logs\2026-11-28T07_02_58_099Z-debug-0.log
+```
+
+诊断命令 3（改用官方 registry 复核）：
+
+```powershell
+npm view commander@15.0.0 version --registry=https://registry.npmjs.org
+```
+
+输出（**失败**，退出码 1）：
+
+```text
+npm error code E404
+npm error 404 No match found for version 15.0.0
+npm error 404
+npm error 404  The requested resource 'commander@15.0.0' could not be found or you do not have permission to access it.
+npm error 404
+npm error 404 Note that you can also install from a
+npm error 404 tarball, folder, http url, or git url.
+npm error A complete log of this run can be found in: C:\Users\Dell\AppData\Local\npm-cache\_logs\2026-11-28T07_03_06_788Z-debug-0.log
+```
+
+诊断命令 4（当前 registry 上 commander 的最新版本）：
+
+```powershell
+npm view commander version
+```
+
+输出：
+
+```text
+14.0.3
+```
+
+诊断命令 5（确认 DSH 声明的依赖）：
+
+```powershell
+npm view @deepseek-ai/dsh@0.2.2-rc.5 dependencies
+```
+
+输出（节选，完整清单见 `_logs` 同批记录）：
+
+```text
+{
+  'js-yaml': '^4.3.2',
+  commander: '^15.0.0',
+  '@deepseek-ai/cordis': '~4.1.0',
+  ...（其余 @deepseek-ai/dsh-* 组件均为 0.2.2-rc.5）
+}
+```
+
+**初次结论（已作废）：** ~~上游 `@deepseek-ai/dsh@0.2.2-rc.5` 依赖 `commander@^15.0.0`，而 npm 上 commander 最新为 `14.0.3`……属上游依赖问题，非本机环境问题。~~
+
+### Step 1 复盘：真实原因与修复
+
+初次结论是错误的。真正原因是**本机 npm 的 registry 元数据缓存陈旧（stale cache）**，而不是上游依赖不存在。
+
+判定方法：绕过 npm 缓存，直接读取 registry 原始 packument（`Accept: application/vnd.npm.install-v1+json`），可见 `commander` 实际有 `15.0.0`、`15.1.0`，`dist-tags.latest = 15.1.0`：
+
+```powershell
+node -e "const R='https://registry.npmmirror.com';const H={accept:'application/vnd.npm.install-v1+json'};(async()=>{const c=await (await fetch(R+'/commander',{headers:H})).json();const vs=Object.keys(c.versions);console.log('commander last5:',vs.slice(-5));console.log('dist-tags:',c['dist-tags']);})()"
+```
+
+输出：
+
+```text
+commander last5: [ '14.0.2', '14.0.3', '15.0.0-0', '15.0.0', '15.1.0' ]
+dist-tags: { '2_x': '2.20.3', latest: '15.1.0', next: '15.0.0-0' }
+```
+
+即：`npm view commander version` 返回 `14.0.3` 是**读到了过期缓存**，缓存的元数据里没有 15.x，于是 npm 解析 `^15.0.0` 时误报 `ETARGET`。同理 `js-yaml`、`ws` 也在首次安装中报出 `^4.3.2`、`^8.21.3` 无法解析，均为同一缓存问题。
+
+修复方式：
+
+```powershell
+npm cache clean --force
+```
+
+清理后复核：
+
+```powershell
+npm view commander version   # 15.1.0
+npm view js-yaml version     # 5.5.0
+npm view ws version          # 8.23.1
+```
+
+随后安装即成功：
+
+```powershell
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 --help
+```
+
+输出（节选，完整输出见「Step 1 修复后成功输出」）：
+
+```text
+Usage: dsh [--profile] <name> [options] [app-args...]
+       dsh plugin --profile <name> <pnpm-args...>
+
+dsh: boot a DeepSeek Harness profile — an ordered stack of plugin-bundle patch
+layers under your own overrides.
+
+Options:
+  -V, --version                  output the version number
+  --profile <name>               the profile under $DSH_HOME/profiles to boot
+  --from-default-profile <name>  replace a custom profile with a fresh copy of a
+                                 shipped profile template
+  --patch <path>                 extra patch-list overlay applied after the
+                                 profile layer (repeatable)
+  --dump-config                  print the composed profile tree and exit
+  --dump-config-schema           print JSON Schema for profile entries and
+                                 patches without mounting
+  --dump-default-config          print the profile tree without its user layer
+                                 or --patch overlays and exit
+
+Examples:
+  dsh web                                   boot the web profile (same as: dsh --profile web)
+  dsh headless "run the tests"              answer one task, print the result, and exit
+  dsh tui --patch ./extra.yml               boot a custom profile with one extra overlay
+  dsh plugin --profile tui add <package>    install a plugin into the tui profile
+```
+
+**修正后的结论：** DSH 安装阻塞是本机 npm 元数据缓存陈旧所致，**并非上游依赖缺失**。执行 `npm cache clean --force` 后，`npx -y @deepseek-ai/dsh@0.2.2-rc.5` 可正常安装与运行。
+
+**经验教训（供后续复用）：** `npm view` 会命中本地缓存；当 `npm view` 报某版本不存在、而怀疑上游问题时，应先用 `npm cache clean --force` 或直连 registry 原始 packument 复核，再下结论。
+
+---
+
+## Step 2：记录版本与引擎要求
+
+命令 1：
+
+```powershell
+npm view @deepseek-ai/dsh version engines
+```
+
+输出：
+
+```text
+version = '0.2.2-rc.5'
+engines = { node: '>=24.9.0' }
+```
+
+命令 2：
+
+```powershell
+node -v
+```
+
+输出：
+
+```text
+v24.14.1
+```
+
+**结果：** 与计划预期一致 —— DSH 版本 `0.2.2-rc.5`，引擎要求 `{ node: '>=24.9.0' }`，本机 Node 为 `v24.14.1`（满足 `>=24.9.0`）。
+
+---
+
+## 遇到的问题
+
+1. **Step 1 首次失败（已解决）**：`npx -y @deepseek-ai/dsh@0.2.2-rc.5 --help` 退出码 1，报 `ETARGET / notarget No matching version found for commander@^15.0.0`。
+   - 初次误判为「上游依赖缺失」；实际原因是**本机 npm 元数据缓存陈旧**。
+   - 修复：`npm cache clean --force`。清理后 commander 为 `15.1.0`、js-yaml 为 `5.5.0`、ws 为 `8.23.1`，`^15.0.0` 等均可解析。
+   - 修复后 `dsh --help` 正常输出版本、选项与示例（见「Step 1 复盘」）。
+2. Step 2 正常，版本与引擎信息符合预期。
+3. 本机 Node `v24.14.1` 满足 DSH 引擎要求（`>=24.9.0`）。
+4. 排查期间曾用「为 `commander`/`js-yaml` 加 `overrides` 强制降级」的方式试探，证实可以绕过 —— 但那是治标，**正确做法是清理缓存**，故最终未在项目中保留任何 `overrides`。
