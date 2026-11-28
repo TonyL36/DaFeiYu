@@ -480,4 +480,60 @@ npx -y @deepseek-ai/dsh@0.2.2-rc.5 web
 
 默认使用 `C:\Users\Dell\.dsh` 作为 `DSH_HOME` —— 这在**用户自己的终端**中是正常可写的。
 
+---
+
+## 里程碑：路由代理接入 DSH（2026-11-28 续）
+
+### 背景
+
+MVP1 的 `dafeiyu-router` 原只是独立可测模块，未接进 DSH 的选模型流程。用户要求尽快完善，故决定先做「路由接入」再做 QQ 通道。
+
+### 方案：OpenAI 兼容路由代理（而非 DSH 内部插件）
+
+| 方案 | 结论 |
+|---|---|
+| A. 写 DSH 内部插件接管选模型 | 弃用：DSH 预览版内部 API 不稳定，文档少 |
+| **B. 本地路由代理** | **采用**：DSH 认一个「供应商」= `http://localhost:8787/v1`，代理内部 classify → 转发到真实 provider |
+| C. 手动切换 | 非自动化 |
+
+理由：不依赖 DSH 内部 API；纯标准 HTTP；可独立测试；「换供应商只改配置」直接落地。
+
+### 实现
+
+新增文件（均在 `packages/dafeiyu-router/`）：
+
+- `src/proxy.ts` — `extractUserText` / `decide` / `buildUpstreamRequest` / `forwardChatCompletion`
+- `src/server.ts` — HTTP 服务，处理 `/v1/chat/completions`（流式+非流式）、`/v1/models`、`/health`
+- `src/cli.ts` — 启动入口，自动读 `d:\DaFeiYu\.dsh\.credentials.yaml` 的 `refs` 作为 env，**不重复存密钥**
+- `test/proxy.test.ts` — 9 个测试
+
+`src/config.ts` 新增 `loadDshCredentials()`。
+
+### 关键修复
+
+透传上游响应头时必须去掉 `content-encoding` / `content-length` / `transfer-encoding`：`fetch` 已自动解压，再声明编码会让客户端二次解压出错。
+
+### DSH 配置变更（本地，`.dsh/` 不入仓）
+
+`.dsh/profiles/web/cordis.patch.yml` 中：
+- 在 `llm-pi-ai.providers` 下新增 `dafeiyu-router`：`baseURL: http://localhost:8787/v1`，模型 `glm-4.7-flash`（L1）、`qwen4-max`（L2）
+- `agent-default-model` 改为 `provider: dafeiyu-router`，`model: glm-4.7-flash`
+
+### 验证
+
+代理直连测试（`curl http://localhost:8787/v1/chat/completions`）：
+
+| 输入 | 路由 | 结果 |
+|---|---|---|
+| `你好`（短） | L1 → 智谱 `glm-4.7-flash` | 返回智谱「访问量过大」限流错误，证明 key 有效、模型名正确、路由正确 |
+| `写代码：快速排序`（含关键词） | L2 → 千问 `qwen4-max` | 正常返回快速排序代码 |
+
+单测：4 文件 / 25 例全绿。
+
+### 启动顺序
+
+1. `cd packages/dafeiyu-router; npm start` → 监听 8787
+2. `$env:DSH_HOME="d:\DaFeiYu\.dsh"; npx -y @deepseek-ai/dsh@0.2.2-rc.5 web`
+3. DSH 默认走代理，无需手动选模型
+
 
