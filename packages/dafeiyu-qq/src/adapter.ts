@@ -66,9 +66,18 @@ export class QQAdapter {
 
     if (!isMessageEvent(event)) return;
 
+    // Only respond to private messages for now. Group messages are ignored
+    // to avoid spamming every group the bot is in. Group @-mention support
+    // can be added later.
+    if (event.message_type !== "private") return;
+
     try {
+      const text = extractText(event.message).trim();
+      if (!text) return;
+      console.log(`[dafeiyu-qq] <- private from ${event.user_id}: ${text.slice(0, 80)}`);
       const reply = await this.handleMessage(event);
       if (reply) {
+        console.log(`[dafeiyu-qq] -> reply to ${event.user_id}: ${reply.slice(0, 80)}`);
         this.sendReply(ws, event, reply);
       }
     } catch (err) {
