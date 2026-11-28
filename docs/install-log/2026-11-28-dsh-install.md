@@ -375,3 +375,74 @@ LEN: 41120
 - 本文件、`README.md` 与仓库内**不含任何真实密钥**；`?token=` 只记录其形式。
 - `.gitignore` 已忽略 `.env`（并保留 `.env.example`）。
 
+---
+
+## 补充：执行代理的沙箱限制与规避（2026-11-28）
+
+Task 2 首次启动的 DSH Web 进程后来退出了，原因不是 DSH 本身，而是**执行代理（AI）所在沙箱的写入限制**。
+
+### 现象
+
+```text
+Error: EPERM: operation not permitted, open 'C:\Users\Dell\.dsh\profiles\web\cordis.yml'
+  at writeFileSync (node:fs:2413:20)
+  at prepareProfile (.../dsh/lib/profile-boot-QhDEDXsF.js:221:2)
+TRAE Sandbox Error: hit restricted
+  Not allow operate files: C:\Users\Dell\.dsh\profiles\web\cordis.yml
+```
+
+**含义：** DSH 默认把配置写入用户主目录 `C:\Users\Dell\.dsh`（即默认 `DSH_HOME`），而该路径在**代理沙箱**中不可写。故进程在初始化 profile 时被杀。
+
+> 注意：这只是**代理沙箱**的限制。用户在自己的终端里正常运行 DSH 不受影响。
+
+### 规避方式（已验证可写入）
+
+把 `DSH_HOME` 指到工作目录内（`.gitignore` 已忽略 `.dsh/`）：
+
+```powershell
+$env:DSH_HOME = "d:\DaFeiYu\.dsh"
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open
+```
+
+改用该方式后，DSH 成功在 `d:\DaFeiYu\.dsh\` 下写出 `logs\startup-*.log`、`.credentials.yaml` 等文件，证明**写入路径问题已解决**。
+
+### 新的冲突：端口 3080 被遗留进程占用
+
+上述第二次启动以如下错误结束：
+
+```text
+dsh: startup failed: 2 required plugins did not activate
+Failed plugins (1):
+  webserver (required)
+    Package: @deepseek-ai/dsh-host-webserver
+    Error: listen EADDRINUSE: address already in use 127.0.0.1:3080
+```
+
+排查：
+
+```powershell
+Get-NetTCPConnection -LocalPort 3080 -State Listen
+```
+
+输出：
+
+```text
+LocalAddress LocalPort OwningProcess
+------------ --------- -------------
+127.0.0.1         3080          8164
+```
+
+**原因：** 首次启动时父进程虽报错退出，其实际监听 3080 的子进程（PID 8164）仍在运行，故第二次启动端口冲突。
+
+**状态：待处理** —— 需终止该遗留进程后，用工作目录内的 `DSH_HOME` 重新启动；或改用一个空闲端口。此决策已交用户拍板（见对话）。
+
+### 给用户的可用启动方式（在自己的终端里执行，不受沙箱限制）
+
+```powershell
+cd d:\DaFeiYu
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 web
+```
+
+默认使用 `C:\Users\Dell\.dsh` 作为 `DSH_HOME` —— 这在**用户自己的终端**中是正常可写的。
+
+
