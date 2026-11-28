@@ -202,7 +202,7 @@ Run:
 npm install
 npm test
 ```
-Expected: `npm test` 退出码 0（当前无测试文件，Vitest 会提示未找到测试）。
+Expected: `npm install` 成功；`npm test` 会以**退出码 1** 结束 —— Vitest 2.x 默认 `passWithNoTests: false`，此时没有任何测试文件，故报「No test files found」并不算通过。这是预期行为，**不是错误**；待 Task 5 加入测试文件后即转为正常通过。若要让空包也退出 0，可在 `vitest.config.ts` 中显式设置 `passWithNoTests: true`（本计划不采用，保持默认以便及早发现「测试文件丢失」）。
 
 - [ ] **Step 5: 提交**
 
