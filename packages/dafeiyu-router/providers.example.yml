@@ -1,25 +1,39 @@
 # 复制为 dafeiyu.providers.yml 后按你的实际来源填写。本文件不含真实密钥。
+#
+# 层级说明：
+#   L1 = 简单问题（闲聊、短问答）→ 免费模型
+#   L2 = 复杂任务（写代码、长文、需一致性）→ 千问 token-plan，可择 DeepSeek
+#
+# 更换供应商：只改本文件，不改代码。
+
 tiers:
-  L1: { providers: [free-a] }
-  L2: { providers: [qwen-primary, deepseek-fallback] }
+  L1: { providers: [zhipu-glm-flash] }
+  L2: { providers: [qwen-token-plan, deepseek-fallback] }
+
 providers:
-  free-a:
-    name: free-a
-    base_url: "https://<你的免费端点>/v1"
-    api_key_env: FREE_API_KEY
-    model: "<free-model>"
+
+  zhipu-glm-flash:
+    name: zhipu-glm-flash
+    base_url: "https://open.bigmodel.cn/api/paas/v4/"
+    api_key_env: ZHIPU_API_KEY
+    model: "glm-4.7-flash"        # 文本，200K 上下文，官方免费
     tier: L1
-  qwen-primary:
-    name: qwen-primary
-    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    api_key_env: QWEN_API_KEY
-    model: "qwen-<model>"
+    # 视觉模型（同 key，同端点）：glm-4.6v-flash，如需视觉优先可单独建一个 provider
+    vision_model: "glm-4.6v-flash"
+
+  qwen-token-plan:
+    name: qwen-token-plan
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    api_key_env: QWEN_TOKEN_PLAN_KEY
+    model: "qwen-max"               # 按你的 token-plan 套餐实际支持的型号填写
     tier: L2
     priority: 1
+
   deepseek-fallback:
     name: deepseek-fallback
     base_url: "https://api.deepseek.com/v1"
     api_key_env: DEEPSEEK_API_KEY
-    model: "deepseek-<model>"
+    model: "deepseek-chat"
     tier: L2
-    priority: 2
+    priority: 2                     # 仅在千问不可用时降级使用
+    enabled: false                  # 默认关闭；有 DeepSeek key 时改为 true
