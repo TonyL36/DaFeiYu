@@ -336,3 +336,42 @@ LEN: 41120
 2. Step 2 正常，版本与引擎信息符合预期。
 3. 本机 Node `v24.14.1` 满足 DSH 引擎要求（`>=24.9.0`）。
 4. 排查期间曾用「为 `commander`/`js-yaml` 加 `overrides` 强制降级」的方式试探，证实可以绕过 —— 但那是治标，**正确做法是清理缓存**，故最终未在项目中保留任何 `overrides`。
+
+---
+
+## MVP1 完成清单（截至 2026-11-28）
+
+### 已完成
+
+| 计划任务 | 内容 | 证据 / 产出 |
+| --- | --- | --- |
+| Task 1 | DSH 侦察与安装留痕 | 本文件；含「一致命误判的更正」（npm 缓存陈旧，非上游依赖缺失） |
+| Task 2 | 启动 DSH Web | `npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open`；`127.0.0.1:3080`；无 token 401、带 token 200（`<title>DeepSeek Harness</title>`） |
+| Task 4 | `dafeiyu-router` 包骨架 | `packages/dafeiyu-router/{package.json,tsconfig.json,vitest.config.ts}`；commit `cbd566e` |
+| Task 5 | `classify`（复杂度→L1/L2） | `src/classify.ts` + `test/classify.test.ts`（5 例）；commit `4b00425` |
+| Task 6+7 | `route`/`candidatesForTier`/`escalate` + `loadRegistry` + 示例配置 | `src/{route.ts,config.ts,index.ts}`、`providers.example.yml`、根 `.env.example`；commit `ac0e465` |
+| Task 8 | 大肥鱼人设提示词 | `config/persona/dafeiyu.persona.md`；commit `3f42443` |
+| Task 9 | README 与本清单 | `README.md`；本文件 |
+
+单测结果（`cd packages/dafeiyu-router; npm test`）：
+
+```text
+ Test Files  3 passed (3)
+      Tests  16 passed (16)
+```
+
+### 未完成 / 待办
+
+| 事项 | 为什么未完成 | 下一步 |
+| --- | --- | --- |
+| **Task 3：接入自有模型供应商（千问 + 免费模型）** | 需要用户本人的 API Key；密钥不应出现在对话或仓库中 | 用户在 DSH Web UI 的 Settings→Models 添加两个 OpenAI 兼容提供方（或写入本机 `.env`），随后各发一句验证 |
+| Task 2 Step 4：浏览器中选定工作目录 | 属人工图形界面操作 | 用户打开 `http://127.0.0.1:3080/?token=<令牌>`，添加工作目录 `d:\DaFeiYu` |
+| Task 8 Step 2：把人设接入 DSH 会话 | 需在 UI 中配置，且 DSH 是否支持自定义系统提示尚待确认 | 接入后以「你是谁」验证风格；若不支持则记入本文件作为待接入项 |
+| 路由接入 DSH 选模型 | MVP1 中 `dafeiyu-router` 只是独立可测模块，尚未接进 DSH 的模型选择流程 | 见设计文档 §13-2「待实测」；MVP1 后单独跟进 |
+| MVP2 QQ 通道 / MVP3 B 站 / MVP4 上服务器 / MVP5 微信 | 明确属后续 MVP | 各自另立计划 |
+
+### 安全提醒
+
+- 本文件、`README.md` 与仓库内**不含任何真实密钥**；`?token=` 只记录其形式。
+- `.gitignore` 已忽略 `.env`（并保留 `.env.example`）。
+
