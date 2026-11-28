@@ -346,7 +346,7 @@ LEN: 41120
 | 计划任务 | 内容 | 证据 / 产出 |
 | --- | --- | --- |
 | Task 1 | DSH 侦察与安装留痕 | 本文件；含「一致命误判的更正」（npm 缓存陈旧，非上游依赖缺失） |
-| Task 2 | 启动 DSH Web | `npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open`；`127.0.0.1:3080`；无 token 401、带 token 200（`<title>DeepSeek Harness</title>`） |
+| Task 2 | 启动 DSH Web（**服务当前运行中**） | 代理环境需先 `$env:DSH_HOME="d:\DaFeiYu\.dsh"`；监听 `127.0.0.1:3080`；无 token 401、带 token 200（`<title>DeepSeek Harness</title>`）；详见下方「补充：执行代理的沙箱限制与规避」 |
 | Task 4 | `dafeiyu-router` 包骨架 | `packages/dafeiyu-router/{package.json,tsconfig.json,vitest.config.ts}`；commit `cbd566e` |
 | Task 5 | `classify`（复杂度→L1/L2） | `src/classify.ts` + `test/classify.test.ts`（5 例）；commit `4b00425` |
 | Task 6+7 | `route`/`candidatesForTier`/`escalate` + `loadRegistry` + 示例配置 | `src/{route.ts,config.ts,index.ts}`、`providers.example.yml`、根 `.env.example`；commit `ac0e465` |
@@ -434,7 +434,42 @@ LocalAddress LocalPort OwningProcess
 
 **原因：** 首次启动时父进程虽报错退出，其实际监听 3080 的子进程（PID 8164）仍在运行，故第二次启动端口冲突。
 
-**状态：待处理** —— 需终止该遗留进程后，用工作目录内的 `DSH_HOME` 重新启动；或改用一个空闲端口。此决策已交用户拍板（见对话）。
+**处理结果（已解决）：** 经用户授权，已终止该遗留进程。终止前先核对其命令行，确认确为 DSH 而非其它 node 进程：
+
+```powershell
+Get-CimInstance Win32_Process -Filter "ProcessId = 8164" | Select-Object Name,CommandLine
+```
+
+输出：
+
+```text
+Name     : node.exe
+CommandLine : "node" "...\node_modules\.bin\..\@deepseek-ai\dsh\lib\bin.js" web --no-open
+```
+
+确认无误后终止，端口 3080 随即释放。随后改用工作目录内的 `DSH_HOME` 重启：
+
+```powershell
+$env:DSH_HOME = "d:\DaFeiYu\.dsh"
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open
+```
+
+输出：
+
+```text
+dsh web: http://127.0.0.1:3080/?token=<本机一次性访问令牌>
+```
+
+验证（带 token 请求首页）：
+
+```text
+STATUS: 200
+<title>DeepSeek Harness</title>
+```
+
+`d:\DaFeiYu\.dsh\` 下正常生成了 `.credentials.yaml`、`profiles\web\`、`storages\workspace.json`、`logs\`，证明在代理沙箱内可正常读写。
+
+**最终结论：** 在**代理环境**中启动 DSH Web 需显式把 `DSH_HOME` 指到工作目录内；在**用户自己的终端**中直接用默认 `DSH_HOME`（`C:\Users\Dell\.dsh`）即可，无需此设置。
 
 ### 给用户的可用启动方式（在自己的终端里执行，不受沙箱限制）
 
