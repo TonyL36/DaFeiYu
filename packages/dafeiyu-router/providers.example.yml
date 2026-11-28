@@ -1,0 +1,25 @@
+# 复制为 dafeiyu.providers.yml 后按你的实际来源填写。本文件不含真实密钥。
+tiers:
+  L1: { providers: [free-a] }
+  L2: { providers: [qwen-primary, deepseek-fallback] }
+providers:
+  free-a:
+    name: free-a
+    base_url: "https://<你的免费端点>/v1"
+    api_key_env: FREE_API_KEY
+    model: "<free-model>"
+    tier: L1
+  qwen-primary:
+    name: qwen-primary
+    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    api_key_env: QWEN_API_KEY
+    model: "qwen-<model>"
+    tier: L2
+    priority: 1
+  deepseek-fallback:
+    name: deepseek-fallback
+    base_url: "https://api.deepseek.com/v1"
+    api_key_env: DEEPSEEK_API_KEY
+    model: "deepseek-<model>"
+    tier: L2
+    priority: 2
