@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import yaml from "js-yaml";
-import type { Tier } from "./classify";
+import type { Tier, Category } from "./classify";
 
 export interface ProviderConfig {
   name: string;
@@ -8,6 +8,8 @@ export interface ProviderConfig {
   api_key_env: string;
   model: string;
   tier: Tier;
+  /** Fine-grained routing category; omitted = match by tier only. */
+  category?: Category;
   priority?: number;
   enabled?: boolean;
 }

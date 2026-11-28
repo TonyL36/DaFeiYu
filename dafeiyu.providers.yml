@@ -1,28 +1,61 @@
 # 大肥鱼路由注册表 —— 不含密钥，只引用环境变量名。
 # 真实密钥由 DSH 的 .credentials.yaml 提供（代理自动读取，不重复存储）。
 #
-# 层级：
-#   L1 = 简单问题 → 智谱 GLM 免费模型
-#   L2 = 复杂任务 → 千问 token-plan 网关（可降级到 DeepSeek）
+# 路由类别（category）：
+#   chat    — 简单闲聊 → 智谱 glm-4.7-flash（免费）
+#   vision  — 含图片   → 智谱 glm-4.6v-flash（免费）
+#   coding  — 编码任务 → 千问网关 deepseek-v4.1-flash-1017（付费）
+#   complex — 复杂/长文 → 千问网关 qwen4-max（付费）
+#
+# 降级链：上游 429/5xx 时自动尝试同 category 下一个，再试同 tier。
 
 tiers:
-  L1: { providers: [zhipu-glm-flash] }
-  L2: { providers: [qwen-token-plan] }
+  L1: { providers: [zhipu-chat, zhipu-vision] }
+  L2: { providers: [qwen-coding, qwen-complex, qwen-fallback] }
 
 providers:
 
-  zhipu-glm-flash:
-    name: zhipu-glm-flash
+  zhipu-chat:
+    name: zhipu-chat
     base_url: "https://open.bigmodel.cn/api/paas/v4/"
     api_key_env: ZAI_CODING_CN_API_KEY
     model: "glm-4.7-flash"          # 文本，200K 上下文，官方免费
     tier: L1
-    vision_model: "glm-4.6v-flash"  # 同 key 同端点，视觉模型（暂未启用自动切换）
+    category: chat
+    priority: 1
 
-  qwen-token-plan:
-    name: qwen-token-plan
+  zhipu-vision:
+    name: zhipu-vision
+    base_url: "https://open.bigmodel.cn/api/paas/v4/"
+    api_key_env: ZAI_CODING_CN_API_KEY
+    model: "glm-4.6v-flash"         # 视觉，128K 上下文，官方免费
+    tier: L1
+    category: vision
+    priority: 1
+
+  qwen-coding:
+    name: qwen-coding
     base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
     api_key_env: QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY
-    model: "qwen4-max"              # 千问 token-plan 网关支持的型号
+    model: "deepseek-v4.1-flash-1017"  # 千问网关里的 DeepSeek，编码最强
     tier: L2
+    category: coding
     priority: 1
+
+  qwen-complex:
+    name: qwen-complex
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    api_key_env: QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY
+    model: "qwen4-max"               # 通用复杂任务
+    tier: L2
+    category: complex
+    priority: 1
+
+  qwen-fallback:
+    name: qwen-fallback
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    api_key_env: QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY
+    model: "glm-5.3"                 # L2 降级备选（L1 免费层 429 时兜底）
+    tier: L2
+    category: complex
+    priority: 10

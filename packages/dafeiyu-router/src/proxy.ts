@@ -1,5 +1,6 @@
-import { route, type RouteDecision } from "./route";
+import { route, fallbackChain, type RouteDecision } from "./route";
 import { loadRegistry, hasKey, type ProviderConfig, type Registry } from "./config";
+import type { Category } from "./classify";
 
 /** OpenAI chat-completions request body (the subset we care about). */
 export interface ChatCompletionBody {
@@ -18,7 +19,6 @@ export function extractUserText(body: ChatCompletionBody): string {
       const c = m.content;
       if (typeof c === "string") return c;
       if (Array.isArray(c)) {
-        // content can be an array of content parts (text / image_url / ...)
         const textParts = c
           .map((p) => (p && typeof p === "object" && "text" in p ? String((p as { text: unknown }).text) : ""))
           .filter(Boolean);
@@ -30,6 +30,20 @@ export function extractUserText(body: ChatCompletionBody): string {
   return "";
 }
 
+/** Whether the last user message carries an image (content part with image_url). */
+export function hasImage(body: ChatCompletionBody): boolean {
+  const messages = body.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role === "user" && Array.isArray(m.content)) {
+      return m.content.some(
+        (p) => p && typeof p === "object" && ("image_url" in p || (p as { type?: string }).type === "image_url"),
+      );
+    }
+  }
+  return false;
+}
+
 /** Decide which provider should handle this request. */
 export function decide(
   body: ChatCompletionBody,
@@ -37,7 +51,7 @@ export function decide(
   env: NodeJS.ProcessEnv = process.env,
 ): RouteDecision {
   const text = extractUserText(body);
-  return route({ text }, registry, { env, requireKey: true });
+  return route({ text, hasImage: hasImage(body) }, registry, { env, requireKey: true });
 }
 
 /**
@@ -51,7 +65,6 @@ export function buildUpstreamRequest(
 ): { url: string; headers: Record<string, string>; body: ChatCompletionBody } {
   const key = env[provider.api_key_env] ?? "";
   const upstreamBody: ChatCompletionBody = { ...body, model: provider.model };
-  // strip any leftover key the client might have sent; we re-inject ours
   const url = joinUrl(provider.base_url, "chat/completions");
   return {
     url,
@@ -69,22 +82,40 @@ function joinUrl(base: string, path: string): string {
   return `${b}/${p}`;
 }
 
+/** HTTP status codes that should trigger a fallback to the next provider. */
+export const FALLBACK_STATUSES = new Set([429, 500, 502, 503, 504]);
+
 /**
- * Forward a chat-completions request to the chosen upstream provider.
- * Returns the upstream Response so the caller can stream it back verbatim.
+ * Forward a chat-completions request, trying providers in fallback-chain order
+ * when the upstream returns a retryable status (429 / 5xx). Returns the first
+ * non-retryable response.
  */
 export async function forwardChatCompletion(
   body: ChatCompletionBody,
-  provider: ProviderConfig,
+  decision: RouteDecision,
+  registry: Registry,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<Response> {
-  const { url, headers, body: upstreamBody } = buildUpstreamRequest(body, provider, env);
-  const resp = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(upstreamBody),
-  });
-  return resp;
+): Promise<{ response: Response; provider: ProviderConfig }> {
+  const chain = fallbackChain(decision, registry, env);
+  let lastResp: Response | null = null;
+
+  for (const provider of chain) {
+    const { url, headers, body: upstreamBody } = buildUpstreamRequest(body, provider, env);
+    const resp = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(upstreamBody),
+    });
+    if (!FALLBACK_STATUSES.has(resp.status)) {
+      return { response: resp, provider };
+    }
+    lastResp = resp;
+    // drain the body so the connection can be reused/freed
+    try { await resp.arrayBuffer(); } catch { /* ignore */ }
+  }
+
+  // All providers failed with retryable statuses; return the last one.
+  return { response: lastResp!, provider: chain[chain.length - 1] };
 }
 
 export interface RouterContext {
@@ -97,3 +128,4 @@ export function loadContext(configPath: string, env: NodeJS.ProcessEnv = process
 }
 
 export { hasKey };
+export type { Category };

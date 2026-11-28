@@ -108,7 +108,7 @@ async function handleChatCompletion(
     }
 
     const decision = decide(body, registry, env);
-    const upstream = await forwardChatCompletion(body, decision.provider, env);
+    const { response: upstream } = await forwardChatCompletion(body, decision, registry, env);
 
     // Pass through status and headers. Drop content-length (we may not know
     // it for streamed responses) and content-encoding (fetch already
