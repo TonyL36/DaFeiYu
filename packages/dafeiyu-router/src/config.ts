@@ -29,3 +29,13 @@ export function loadRegistry(filePath: string): Registry {
   }
   return raw as Registry;
 }
+
+/**
+ * Read DSH's credentials store ($DSH_HOME/.credentials.yaml) and return its `refs`
+ * map (ENV_VAR_NAME -> secret) so the proxy can reuse keys already
+ * configured in DSH without duplicating secrets.
+ */
+export function loadDshCredentials(filePath: string): Record<string, string> {
+  const raw = yaml.load(readFileSync(filePath, "utf8")) as { refs?: Record<string, string> };
+  return raw?.refs ?? {};
+}

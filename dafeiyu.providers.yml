@@ -1,0 +1,28 @@
+# 大肥鱼路由注册表 —— 不含密钥，只引用环境变量名。
+# 真实密钥由 DSH 的 .credentials.yaml 提供（代理自动读取，不重复存储）。
+#
+# 层级：
+#   L1 = 简单问题 → 智谱 GLM 免费模型
+#   L2 = 复杂任务 → 千问 token-plan 网关（可降级到 DeepSeek）
+
+tiers:
+  L1: { providers: [zhipu-glm-flash] }
+  L2: { providers: [qwen-token-plan] }
+
+providers:
+
+  zhipu-glm-flash:
+    name: zhipu-glm-flash
+    base_url: "https://open.bigmodel.cn/api/paas/v4/"
+    api_key_env: ZAI_CODING_CN_API_KEY
+    model: "glm-4.7-flash"          # 文本，200K 上下文，官方免费
+    tier: L1
+    vision_model: "glm-4.6v-flash"  # 同 key 同端点，视觉模型（暂未启用自动切换）
+
+  qwen-token-plan:
+    name: qwen-token-plan
+    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+    api_key_env: QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY
+    model: "qwen4-max"              # 千问 token-plan 网关支持的型号
+    tier: L2
+    priority: 1
