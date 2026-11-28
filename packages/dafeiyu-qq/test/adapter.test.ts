@@ -67,7 +67,8 @@ describe("QQAdapter.handleMessage", () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("http://test-router/v1/chat/completions");
     const body = JSON.parse(init.body as string);
-    expect(body.messages[0].content).toBe("你好");
+    expect(body.messages[0].role).toBe("system");
+    expect(body.messages[1].content).toBe("你好");
     expect(reply).toBe("我是大肥鱼");
 
     adapter.close();
