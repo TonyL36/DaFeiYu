@@ -8,8 +8,26 @@ node_modules/
 *.key
 *.pem
 
-# DSH 本地主目录（如有 vendor）
+# DSH 本地主目录（含凭证，不入库）
 .dsh/
+.dsh*/
+
+# 本地归档与表情素材（含聊天/推送隐私数据，不入库）
+data/
+
+# NapCat：第三方程序 + 运行数据（含 WebUI token、QQ 数据库、登录二维码），不入库。
+# 获取与配置方式见 docs/mvp2-qq-napcat-guide.md
+napcat-shell/
+
+# 运行数据 / 中间产物（含 QQ 数据库、B 站推送记账）
+guild1.db
+guild1.db-shm
+guild1.db-wal
+@AutomationLog.txt
+.pnpm-store/
+.state/
+__pycache__/
+*.pyc
 
 # 日志与缓存 / 中间产物
 *.log
