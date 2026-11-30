@@ -21,21 +21,21 @@ describe("Archive", () => {
   it("writes chat lines into chats/<channel>/<date>.md", () => {
     const root = tmp();
     const a = new Archive({ root, now: fixed });
-    expect(a.appendChat("qq", "user", "2281612947", "你好")).toBe(true);
-    expect(a.appendChat("qq", "assistant", "2281612947", "在，说吧")).toBe(true);
+    expect(a.appendChat("qq", "user", "10001", "你好")).toBe(true);
+    expect(a.appendChat("qq", "assistant", "10001", "在，说吧")).toBe(true);
     const text = readFileSync(join(root, "chats", "qq", "2026-11-28.md"), "utf-8");
-    expect(text).toContain("2281612947：你好");
+    expect(text).toContain("10001：你好");
     expect(text).toContain("大肥鱼：在，说吧");
   });
 
   it("writes deliveries as jsonl and keeps accepted ≠ sent", () => {
     const root = tmp();
     const a = new Archive({ root, now: fixed });
-    expect(a.recordDelivery({ channel: "qq", to: "2281612947", kind: "日报", status: "accepted" })).toBe(true);
+    expect(a.recordDelivery({ channel: "qq", to: "10001", kind: "日报", status: "accepted" })).toBe(true);
     const line = readFileSync(join(root, "deliveries", "2026-11-28.jsonl"), "utf-8").trim();
     const rec = JSON.parse(line) as { status: string; to: string; kind: string };
     expect(rec.status).toBe("accepted");
-    expect(rec.to).toBe("2281612947");
+    expect(rec.to).toBe("10001");
     expect(rec.kind).toBe("日报");
   });
 

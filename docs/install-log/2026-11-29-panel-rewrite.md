@@ -95,7 +95,7 @@
   $env:DAFEIYU_QQ_CONTROL_TOKEN = '<随机 32 位>'
   npm start
   ```
-  重启后 8081 监听、`NapCat connected`、B 站推送桥启用（推给主人 QQ 2281612947）。
+  重启后 8081 监听、`NapCat connected`、B 站推送桥启用（推给主人 QQ 10001）。
 
 ### 4.8 浏览器截图被工作区根目录限制拒绝（改用快照取证）
 
@@ -108,7 +108,7 @@
 
 ### 4.9 用户追问 B 站日报「为什么值得」，机器人回「我这儿没接上上下文」（真实缺陷）
 
-- **现象**：主人与机器人私聊，机器人推了当日 B 站日报（5 条视频），用户追问「为什么值得」→ 机器人回「我这儿没接上上下文，你把东西说清楚」。逐字留痕见 `data/memory/qq/2762309558%3A2281612947.jsonl`。
+- **现象**：主人与机器人私聊，机器人推了当日 B 站日报（5 条视频），用户追问「为什么值得」→ 机器人回「我这儿没接上上下文，你把东西说清楚」。逐字留痕见 `data/memory/qq/10002%3A10001.jsonl`。
 - **定位**：B 站日报由 `cli.ts` 的 `applyPushBridge` 经 `adapter.sendPrivate()` **主动推送**，而 `sendPrivate()` 只发 WS、**不写 `ConversationStore` 历史**（只调 `archive.recordDelivery` / `appendPush`）。正常聊天路径有 `remember()` 写历史，推送路径缺这一步，于是 `buildContext → history.get(key)` 里没有那条日报，模型自然接不上。
 - **这是「推送消息 → 用户追问」这条路径的上下文不变量缺口**：同一条私聊会话里，主动推送与用户消息必须共享同一段上下文。
 - **修复**：`adapter.sendPrivate()` 在**确实发出后**把该条以 `assistant` 记入 `ConversationStore.key(selfId, userId)`；连线未登记（反查不到 `self_id`）时只发不记，离线（返回 false）也不记，绝不写歪别的会话。`selfId` 由新增私有方法 `selfIdOf(ws)` 从已登记连接反查（心跳事件也登记连接，故生产可用）。
@@ -116,7 +116,7 @@
 
 ### 4.10 发表情包只被「描述画面」，不结合上下文回应（真实缺陷）
 
-- **现象**：用户给机器人发表情包，机器人回的是逐字视觉描述（逐字留痕 `data/memory/qq/2762309558%3A2281612947.jsonl`：「看到了一个粉色头发、紫色大眼、粗黑描边的卡通小脸凑得很近…」），像看图工具而不是对话伙伴。
+- **现象**：用户给机器人发表情包，机器人回的是逐字视觉描述（逐字留痕 `data/memory/qq/10002%3A10001.jsonl`：「看到了一个粉色头发、紫色大眼、粗黑描边的卡通小脸凑得很近…」），像看图工具而不是对话伙伴。
 - **定位**：无配文时 `buildVisionContent` 的默认提示是 **「看看这张图，用一两句话说说你看到了什么。」**——直接把模型引向描述；且 `extractImages` 只取 `url`/`file`，**丢掉了 NapCat 的 `sub_type`**（实证见 `napcat-shell/logs/2026-11-29_14-15-18.342.log`：表情包 image 段为 `{"type":"image","data":{"file":"…gif","sub_type":1,…}}`），所以压根区分不了「表情包」和「内容图」。
 - **修复**：
   - `types.ts`：`ImageRef` 增 `subType`/`summary`；`extractImages`（array 与 CQ 串两种形态）保留 `sub_type`；新增 `isStickerImage()`（`sub_type===1` 或带非空 `summary`）。
@@ -162,7 +162,7 @@
   - 新增 `withSpeakerTag`：群里进模型 / 写逐字前给发言加「昵称(QQ号)：」前缀（昵称取群名片 `sender.card` → 昵称 → QQ 号），**私聊不加**；`handleMessage` 文本路径与 `handleVision` 图片路径共用（归档仍存原文，归档另记 `user_id`）。
   - `buildContext`：群聊回放窗口上调到 ≥ `GROUP_HISTORY_MESSAGES`（24）条，私聊仍用 `historyMaxMessages`。
 - **改法（面板侧）**：`routes/conversations.ts` `parseKey` 新增群级键分支（`selfId:g群号` → 只有 `groupId`）；`web/src/views/ConversationsView.tsx` `labelOf` 增「群 <群号>」分支、`AttitudeEditor` 增「有 groupId 无 userId → 按群」分支（`style.ts` 的 `group:<群号>` 档位本就存在）。旧版群内单人键仍可解析查看，**已成孤儿**（不会再被写入）。
-- **记忆沉淀（用户要求「碎片可以清掉」）**：先把 `data/memory/qq` 整目录备份到 `C:\Users\Dell\AppData\Local\Temp\dafeiyu-memory-bak-20261129-212142`；用**一次性脚本**（跑完即删 `tools/seed-memory.ts`）从归档 `data/archive/chats/qq/2026-11-28|29.md` 回填 2302214582 的 **48 条**逐字到 `2762309558%3A2302214582.jsonl`，再对两个 key 各跑 `memory.reset` + `maybeSummarize`（阈值压到 1 让它立刻折）⇒ 两条 L2 长期摘要生成、`segments.jsonl` 折空、`index.json` 记两条水位。**逐字未清**，等用户确认再清。
+- **记忆沉淀（用户要求「碎片可以清掉」）**：先把 `data/memory/qq` 整目录备份到 `C:\Users\Dell\AppData\Local\Temp\dafeiyu-memory-bak-20261129-212142`；用**一次性脚本**（跑完即删 `tools/seed-memory.ts`）从归档 `data/archive/chats/qq/2026-11-28|29.md` 回填 10006 的 **48 条**逐字到 `10002%3A10006.jsonl`，再对两个 key 各跑 `memory.reset` + `maybeSummarize`（阈值压到 1 让它立刻折）⇒ 两条 L2 长期摘要生成、`segments.jsonl` 折空、`index.json` 记两条水位。**逐字未清**，等用户确认再清。
 - **回归**：QQ 包加 2 项用例（群键 + 前缀落盘 / 私聊不加前缀）、面板新增 `test/conversations.test.ts` 4 项（`parseKey` 私聊 / 群聊 / 旧群内单人 / 无法识别）；QQ 包 10 文件 **124 项**、面板 14 文件 **174 项**全绿，`tsc --noEmit` 双通过、`typecheck:web` 通过。
 
 ### 4.15 值班章程「判据」量化闸门 + 搜索排序口径（用户 2026-11-29 授权「改章程加量化闸门」）
@@ -214,7 +214,7 @@
 | `typecheck:web` | exit 0 |
 | `build:web` | 43 modules，`index-B4lALb8B.js` 194.30 kB（gzip 63.29 kB）、`index-D9M0F7Hy.css` 13.29 kB（gzip 3.25 kB） |
 | 后端 `dependencies` | `{}`（保持为空） |
-| `/api/*` 冒烟（带 `X-Panel-Token`） | 8 端点 200：`health`（v0.1.0，audit ok，count 22）、`qq`（online true / conns 1 / owner 2281612947）、`account`（ownerQQ 2281612947 / groups 1039812577 / push true / hist 12 / ret 10）、`conversations`（**n=0**，尚无记忆数据）、`persona`（v1 / sections 8 / immutable 1 / `biliCopyUpToDate=false`）、`logs`（n 1）、`audit`（count 22 / head 2b009ff4…）、`bili`（loggedIn true / ranToday 2 / lastWhy noon） |
+| `/api/*` 冒烟（带 `X-Panel-Token`） | 8 端点 200：`health`（v0.1.0，audit ok，count 22）、`qq`（online true / conns 1 / owner 10001）、`account`（ownerQQ 10001 / groups 10003 / push true / hist 12 / ret 10）、`conversations`（**n=0**，尚无记忆数据）、`persona`（v1 / sections 8 / immutable 1 / `biliCopyUpToDate=false`）、`logs`（n 1）、`audit`（count 22 / head 2b009ff4…）、`bili`（loggedIn true / ranToday 2 / lastWhy noon） |
 | 浏览器冒烟（a11y 快照 + 控制台） | `GET /` 标题 `大肥鱼 · 控制面板`；渲染登录门；控制台**无 JS 报错**（仅 2 条可访问性提示） |
 
 4.11–4.13 追加复跑（同日晚）：
@@ -239,8 +239,8 @@
 | 面板后端 `tsc --noEmit` / `typecheck:web` | 均 exit 0 |
 | 面板单测 | **14 文件 / 174 项全绿**（新增 `conversations.test.ts` 4 项：`parseKey` 私聊 / 群聊 / 旧群内单人 / 无法识别） |
 | `build:web` | 43 modules，`index-DZbSU0ud.js` 197.53 kB（gzip 64.47 kB）、`index-D9M0F7Hy.css` 13.29 kB（gzip 3.25 kB） |
-| 记忆沉淀实证 | `data/memory/qq/2762309558%3A2281612947.summary.md`、`2762309558%3A2302214582.summary.md` 生成；两 key `segments.jsonl` 折空；`index.json` 记两条水位（**逐字未清**） |
-| 群改造生效性 | **已生效**：QQ 进程已随面板一并带同值令牌重启（`<- NapCat connected`、控制口 8081 监听），此后群聊走新键 `${selfId}:g${groupId}` 并带发言人前缀；旧键 `…:g1039812577:u2281612947`（20:39 那条）成孤儿、只读可查不再被写 |
+| 记忆沉淀实证 | `data/memory/qq/10002%3A10001.summary.md`、`10002%3A10006.summary.md` 生成；两 key `segments.jsonl` 折空；`index.json` 记两条水位（**逐字未清**） |
+| 群改造生效性 | **已生效**：QQ 进程已随面板一并带同值令牌重启（`<- NapCat connected`、控制口 8081 监听），此后群聊走新键 `${selfId}:g${groupId}` 并带发言人前缀；旧键 `…:g10003:u10001`（20:39 那条）成孤儿、只读可查不再被写 |
 
 4.15 追加（章程量化闸门 · 只读复跑，未触碰代码测试）：
 
@@ -285,8 +285,8 @@
 | 机制（为何「只需一次」） | `?token=` 是**进程级一次性启动令牌**（每次启动重新生成，不落盘到仓库）。带它在 `GET /` 上会 `303 → ./` 并下发一枚 **30 天 HttpOnly Cookie**（签名密钥持久化在 `.dsh\.credentials.yaml`，故重启电脑后 Cookie 仍有效）；此后不带令牌直开 `http://127.0.0.1:3080/` 也能进。`--trusted-host` 只管 `/api` 的 Host/Origin 信任栅栏，**不影响**首页鉴权 |
 | 真实痛点 | 桌面 `大肥鱼 DSH.lnk` 原来是 `cmd.exe /c start http://127.0.0.1:3080`（**不带令牌 ⇒ 必 401**），用户从桌面点开就是「要令牌」的那个场景 |
 | 修复动作 | `dafeiyu.ps1` 新增动作 `dsh` 与 `Get-DshUrl`（从 `logs\dsh.out.log` 取最后一条 `dsh web: <带令牌地址>`，取不到退回不带令牌地址供 30 天 Cookie 兜底）；`大肥鱼 DSH.lnk` 目标由 `cmd.exe` 改为 `$Pwsh … -File dafeiyu.ps1 -Action dsh`，并已重建该快捷方式（实测 `target=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`、`args=… -Action dsh`） |
-| 附加（用户提法「启动后在 QQ 正常时发给主人一次」） | `Invoke-Start` 末尾新增 `Invoke-NotifyDshUrl`：轮询 `GET /internal/health` 直到 `online:true`（最多等 120s），再经 `POST /internal/send-private` 把带令牌地址**私聊给主人一次**；QQ 未上线则静默放弃，**不影响启动**。`ownerQQ` 由 `GET /internal/config` 动态取（当前 2281612947），不写死。请求体走 UTF-8 字节，规避 Windows PowerShell 5.1 的中文乱码 |
-| 验证 | `dsh.out.log` 正则命中 `http://127.0.0.1:3080/?token=…` ✓；`/internal/health` = `{"ok":true,…,"online":true}` ✓；`/internal/config` 取到 `ownerQQ:2281612947` ✓；实发 `/internal/send-private` → `{"ok":true,"delivered":true,"to":2281612947}` ✓；脚本 BOM = `239,187,191` ✓、`Parser::ParseFile` → `SYNTAX OK` ✓ |
+| 附加（用户提法「启动后在 QQ 正常时发给主人一次」） | `Invoke-Start` 末尾新增 `Invoke-NotifyDshUrl`：轮询 `GET /internal/health` 直到 `online:true`（最多等 120s），再经 `POST /internal/send-private` 把带令牌地址**私聊给主人一次**；QQ 未上线则静默放弃，**不影响启动**。`ownerQQ` 由 `GET /internal/config` 动态取（当前 10001），不写死。请求体走 UTF-8 字节，规避 Windows PowerShell 5.1 的中文乱码 |
+| 验证 | `dsh.out.log` 正则命中 `http://127.0.0.1:3080/?token=…` ✓；`/internal/health` = `{"ok":true,…,"online":true}` ✓；`/internal/config` 取到 `ownerQQ:10001` ✓；实发 `/internal/send-private` → `{"ok":true,"delivered":true,"to":10001}` ✓；脚本 BOM = `239,187,191` ✓、`Parser::ParseFile` → `SYNTAX OK` ✓ |
 | 文档同步 | `panel-guide.md`：排障表新增 401 行、§10.2 说明 DSH 图标自动带令牌、§10.3 说明自启后 QQ 私聊推送、§10.5 命令行补 `-Action dsh` |
 
 ---
@@ -301,7 +301,7 @@
 6. **上游插件版本差（需用户裁决）**：本机 `dsh-bili-scroll@2.0.2`，上游已 **2.5.3**（`GET /api/bili-duty/update` → `hasNew:true`）。`/api/bili-duty/watched` 恒空、`seen.md` 表格口径等属 2.0.2 的上游问题；升级插件（含重装依赖、章程 `duty.md` 保留用户改动、重启 DSH）超出本批次范围，**未做**。
 7. **up 主/UP 订阅未做**：插件 schema 无对应字段（见 4.13），面板只能配关键词。
 8. **群聊改造已重启生效（4.14）**：QQ 进程已重启，群聊走 `${selfId}:g${groupId}` 新键并带发言人前缀；重启前写入的旧键 `…:g<群号>:u<用户号>` 已成孤儿（只读可查、不再被写）。面板后端同步重启，`parseKey` 群级分支已生效。
-9. **逐字清理待用户确认（4.14 沉淀）**：两条 L2 摘要已生成，主人 37 条 / 2302214582 回填 48 条的**逐字尚未清**；用户确认后再清（备份在 `%TEMP%\dafeiyu-memory-bak-20261129-212142`）。
+9. **逐字清理待用户确认（4.14 沉淀）**：两条 L2 摘要已生成，主人 37 条 / 10006 回填 48 条的**逐字尚未清**；用户确认后再清（备份在 `%TEMP%\dafeiyu-memory-bak-20261129-212142`）。
 10. **一键运维脚本（4.17）**：`dafeiyu.ps1` 已可 `start / stop / check / install-shortcuts / uninstall-shortcuts / panel`，六端口全量启动与自检均已复验通过；桌面 5 快捷方式 + Startup 开机自启快捷方式均已就位。`Invoke-Stop` 关闭 QQ / NapCat 已由 `taskkill`（进程不存在时打印 `ERROR` 并置退出码 1）改为 `Get-Process … | Stop-Process -ErrorAction SilentlyContinue`，消除噪音。**待补**：`Start-Hidden` 目前只证明「启动进程退出后 20s 服务仍在」，尚未做「关闭启动终端后长时观测」的耐久复验。
 
 ---

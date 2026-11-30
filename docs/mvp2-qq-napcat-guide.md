@@ -54,7 +54,7 @@ $env:NAPCAT_INJECT_PATH    = "d:\DaFeiYu\napcat-shell\NapCatWinBootHook.dll"
 $env:NAPCAT_LAUNCHER_PATH  = "d:\DaFeiYu\napcat-shell\NapCatWinBootMain.exe"
 $env:NAPCAT_MAIN_PATH      = "d:\DaFeiYu\napcat-shell\napcat.mjs"
 & "d:\DaFeiYu\napcat-shell\NapCatWinBootMain.exe" "D:\Tencent\QQNT\QQ.exe" `
-  "d:\DaFeiYu\napcat-shell\NapCatWinBootHook.dll" -q 2762309558
+  "d:\DaFeiYu\napcat-shell\NapCatWinBootHook.dll" -q 10002
 ```
 
 > `-q` 决定加载**哪一个账号的配置文件**（即 `config/onebot11_<QQ号>.json`），必须与 bot 账号一致。

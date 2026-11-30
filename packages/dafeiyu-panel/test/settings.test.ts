@@ -28,7 +28,7 @@ afterEach(async () => {
 
 describe("风格字段白名单", () => {
   it("白名单外字段 → 400", () => {
-    expect(() => normalizeStylePatch({ ownerId: 2281612947 })).toThrow(HttpError);
+    expect(() => normalizeStylePatch({ ownerId: 10001 })).toThrow(HttpError);
     expect(() => normalizeStylePatch({ DAFEIYU_QQ_OWNER_ID: "1" })).toThrow(HttpError);
   });
 
@@ -63,15 +63,15 @@ describe("风格字段白名单", () => {
 
 describe("画像键白名单", () => {
   it("合法键通过", () => {
-    expect(normalizeProfileKey("user:2281612947")).toBe("user:2281612947");
-    expect(normalizeProfileKey("group:1039812577")).toBe("group:1039812577");
-    expect(normalizeProfileKey("group:1039812577:user:2281612947")).toBe("group:1039812577:user:2281612947");
+    expect(normalizeProfileKey("user:10001")).toBe("user:10001");
+    expect(normalizeProfileKey("group:10003")).toBe("group:10003");
+    expect(normalizeProfileKey("group:10003:user:10001")).toBe("group:10003:user:10001");
   });
 
   it("路径穿越 / 非数字 / 缺前缀 → 400", () => {
     expect(() => normalizeProfileKey("../etc/passwd")).toThrow(HttpError);
     expect(() => normalizeProfileKey("user:abc")).toThrow(HttpError);
-    expect(() => normalizeProfileKey("2281612947")).toThrow(HttpError);
+    expect(() => normalizeProfileKey("10001")).toThrow(HttpError);
     expect(() => normalizeProfileKey("D:/x")).toThrow(HttpError);
   });
 });
@@ -110,8 +110,8 @@ describe("落盘读写", () => {
   it("profiles 只保留合法键，坏画像被跳过", async () => {
     const file = join(dir, "profiles.json");
     await writeProfiles(file, {
-      "user:2281612947": { kindness: 90 },
-      "group:1039812577": { preset: "温柔" },
+      "user:10001": { kindness: 90 },
+      "group:10003": { preset: "温柔" },
     });
     const raw = JSON.parse(await (await import("node:fs/promises")).readFile(file, "utf8")) as Record<
       string,
@@ -122,6 +122,6 @@ describe("落盘读写", () => {
     await writeFile(file, JSON.stringify(raw), "utf8");
 
     const profiles = await readProfiles(file);
-    expect(Object.keys(profiles).sort()).toEqual(["group:1039812577", "user:2281612947"]);
+    expect(Object.keys(profiles).sort()).toEqual(["group:10003", "user:10001"]);
   });
 });

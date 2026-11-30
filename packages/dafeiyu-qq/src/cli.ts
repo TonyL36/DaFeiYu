@@ -35,9 +35,9 @@ if (!process.env.ZAI_CODING_CN_API_KEY) {
 }
 
 // 群白名单兜底：DAFEIYU_QQ_GROUPS 逗号分隔。正式值以 data/qq/config.json 为准，
-// 这里只作为「文件里没写」时的兜底（保持旧的默认群不变）。
+// 这里只作为「文件里没写」时的兜底（占位群号，非真实群）。
 if (!process.env.DAFEIYU_QQ_GROUPS) {
-  process.env.DAFEIYU_QQ_GROUPS = "1039812577";
+  process.env.DAFEIYU_QQ_GROUPS = "10003";
 }
 
 // 运行时配置：data/qq/config.json 优先，环境变量兜底；面板改完 reload 即生效，不重启进程。

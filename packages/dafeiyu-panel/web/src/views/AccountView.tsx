@@ -199,7 +199,7 @@ export function AccountView({ onOpenSettings }: { onOpenSettings: () => void }) 
           <input
             className="input"
             inputMode="numeric"
-            placeholder="例：2281612947"
+            placeholder="例：10001"
             value={form.ownerQQ}
             onChange={(event) => setForm({ ...form, ownerQQ: event.target.value })}
           />

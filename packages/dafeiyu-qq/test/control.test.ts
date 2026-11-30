@@ -11,7 +11,7 @@ import { DEFAULT_OWNER_QQ, ConfigStore, type QqConfig } from "../src/config.js";
 import { startControlServer } from "../src/control.js";
 
 const TOKEN = "control-token";
-const OWNER = 2281612947;
+const OWNER = 10001;
 
 interface SentCall {
   to: number;
@@ -133,7 +133,7 @@ describe("QQ 控制口", () => {
 
   it("发私聊给他人 → 403", async () => {
     await start();
-    const res = await request("POST", "/internal/send-private", { to: 10001, text: "hi" }, TOKEN);
+    const res = await request("POST", "/internal/send-private", { to: 20001, text: "hi" }, TOKEN);
     expect(res.status).toBe(403);
   });
 

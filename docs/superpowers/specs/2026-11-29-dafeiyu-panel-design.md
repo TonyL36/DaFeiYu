@@ -191,7 +191,7 @@
 ```text
 data/panel/
   settings.json    全局：preset + 滑杆 + note；功能开关快照；面板偏好
-  profiles.json    按目标覆盖：{ "user:2281612947": {...}, "group:1039812577": {...} }
+  profiles.json    按目标覆盖：{ "user:10001": {...}, "group:10003": {...} }
   audit.jsonl      append-only 链式哈希审计
   panel-token.txt  （可选）面板首次启动生成的 token 落盘位置，权限随本机用户
 ```

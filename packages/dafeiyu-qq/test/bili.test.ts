@@ -97,7 +97,7 @@ describe("BiliReporter", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function makeReporter(sent: Array<[number, string]>, online = true, targets = [2281612947]) {
+  function makeReporter(sent: Array<[number, string]>, online = true, targets = [10001]) {
     return new BiliReporter({
       reportDir: dir,
       pushUserIds: targets,
@@ -117,7 +117,7 @@ describe("BiliReporter", () => {
     const r = makeReporter(sent);
     r.check();
     expect(sent).toHaveLength(1);
-    expect(sent[0][0]).toBe(2281612947);
+    expect(sent[0][0]).toBe(10001);
     expect(sent[0][1]).toContain("新增 2 条");
     r.check(); // 未变化，不该再推
     expect(sent).toHaveLength(1);

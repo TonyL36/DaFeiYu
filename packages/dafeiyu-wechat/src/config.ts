@@ -34,8 +34,10 @@ export interface WeChatConfig {
   controlPort: number;
 }
 
-export const DEFAULT_OWNER_WXID = "wxid_ixm06vhtdt0a22";
-export const DEFAULT_OWNER_ALIAS = "abcd2281612947";
+// 占位默认值：真实主人 wxid / 别名由 data/wechat/config.json（不入库）或
+// DAFEIYU_WECHAT_OWNER_WXID / DAFEIYU_WECHAT_OWNER_ALIAS 提供。
+export const DEFAULT_OWNER_WXID = "wxid_owner0001";
+export const DEFAULT_OWNER_ALIAS = "owner_a1b2c3";
 export const DEFAULT_SIDECAR_PORT = 8082;
 export const DEFAULT_CONTROL_PORT = 8083;
 export const HISTORY_MAX_LIMIT = 50;

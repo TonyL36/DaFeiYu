@@ -84,7 +84,7 @@ describe("其它纯函数", () => {
 
   it("群会话判定", () => {
     expect(isGroupSession("10891199287@chatroom")).toBe(true);
-    expect(isGroupSession("wxid_ixm06vhtdt0a22")).toBe(false);
+    expect(isGroupSession("wxid_owner0001")).toBe(false);
   });
 
   it("幂等键必须带 shard（local_id 只在分片内唯一）", () => {

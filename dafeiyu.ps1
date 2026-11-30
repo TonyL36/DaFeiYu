@@ -25,8 +25,14 @@ $QqControl = 'http://127.0.0.1:8081'
 $DshLog    = Join-Path $Logs 'dsh.out.log'
 $Pwsh      = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $Self      = Join-Path $Root 'dafeiyu.ps1'
-$QqNumber  = '2762309558'
+$BotFile   = Join-Path $Root 'data\qq\bot-account.txt'
 $Ports     = 8787, 8790, 8080, 8081, 3080
+
+# 要登录的 QQ（bot）账号属于本机隐私，不入库：放 local 文件 data\qq\bot-account.txt，
+# 或设环境变量 DAFEIYU_QQ_BOT。文件缺失且未设环境变量时，NapCat 不指定账号。
+$QqNumber = ''
+if (Test-Path $BotFile) { $QqNumber = (Get-Content $BotFile -Raw).Trim() }
+if (-not $QqNumber) { $QqNumber = [string]$env:DAFEIYU_QQ_BOT }
 
 function Test-Port([int]$Port) {
   [bool](Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)

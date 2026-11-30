@@ -147,7 +147,7 @@ describe("QQ 一键重登 state", () => {
   it("一次取齐登录态 + 快速登录账号 + 二维码图片", async () => {
     const client = fakeClient((path) => {
       if (path === NAPCAT_STATUS_PATH) return ok({ isLogin: true, loginPhase: "online" });
-      if (path === NAPCAT_QUICK_LIST_PATH) return ok([{ uin: "2281612947" }]);
+      if (path === NAPCAT_QUICK_LIST_PATH) return ok([{ uin: "10001" }]);
       throw new Error(`未预期的上游路径：${path}`);
     }, QR);
     const { port, close } = await serve(qqLoginRoutes(makeConfig(), audit, client).state);
@@ -160,7 +160,7 @@ describe("QQ 一键重登 state", () => {
       };
       expect(body.ok).toBe(true);
       expect(body.data.status.isLogin).toBe(true);
-      expect(body.data.accounts).toEqual([{ uin: "2281612947" }]);
+      expect(body.data.accounts).toEqual([{ uin: "10001" }]);
       expect(body.data.qrcode).toBe(QR.dataUrl);
       expect(body.data.qrcodeAt).toBe(QR.at);
     } finally {
@@ -210,14 +210,14 @@ describe("QQ 一键重登 start", () => {
     );
     const { port, close } = await serve(qqLoginRoutes(makeConfig(), audit, client).start);
     try {
-      const res = await request(port, "POST", "/start", { quick: 2281612947 });
+      const res = await request(port, "POST", "/start", { quick: 10001 });
       expect(res.status).toBe(200);
       expect(client.calls[0].path).toBe(NAPCAT_QUICK_SET_PATH);
-      expect(client.calls[0].body).toEqual({ uin: 2281612947 });
+      expect(client.calls[0].body).toEqual({ uin: 10001 });
     } finally {
       await close();
     }
-    const hit = (await records()).filter((r) => r.action === "qq.login" && r.result.includes("quick:2281612947"));
+    const hit = (await records()).filter((r) => r.action === "qq.login" && r.result.includes("quick:10001"));
     expect(hit).toHaveLength(1);
   });
 

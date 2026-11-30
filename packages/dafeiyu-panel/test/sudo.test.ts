@@ -282,7 +282,7 @@ describe("sudo 闸（集成）", () => {
     const ok = await request("/api/account/qq", {
       method: "POST",
       headers: { Cookie: cookie, "X-Panel-Sudo": id2 },
-      body: { biliPushTargets: [2281612947] },
+      body: { biliPushTargets: [10001] },
     });
     expect(ok.status).toBe(200);
     expect(JSON.parse(ok.body)).toMatchObject({ ok: false, reachable: false, configured: false });

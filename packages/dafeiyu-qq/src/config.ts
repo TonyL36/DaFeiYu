@@ -34,7 +34,8 @@ export const HISTORY_MAX_LIMIT = 50;
 export const RETENTION_DAYS_LIMIT = 90;
 export const DEFAULT_HISTORY_MAX = 12;
 export const DEFAULT_RETENTION_DAYS = 10;
-export const DEFAULT_OWNER_QQ = 2281612947;
+// 占位默认值：真实主人 QQ 由 data/qq/config.json（不入库）或 DAFEIYU_QQ_OWNER_ID 提供。
+export const DEFAULT_OWNER_QQ = 10001;
 export const BILI_PUSH_TARGETS_LIMIT = 20;
 
 /** 可写字段白名单：面板/控制口只接受这些键。 */

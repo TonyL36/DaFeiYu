@@ -7,15 +7,15 @@ import { GroupPluginRegistry } from "../src/plugins";
 import type { SidecarPort } from "../src/sidecar";
 import type { SidecarMessage, SidecarSendResponse } from "../src/types";
 
-const OWNER = "wxid_ixm06vhtdt0a22";
-const SELF = "wxid_xlefails20ou22";
+const OWNER = "wxid_owner0001";
+const SELF = "wxid_bot0001";
 const GROUP = "10891199287@chatroom";
 
 function makeConfig(patch: Partial<WeChatConfig> = {}): WeChatConfig {
   return {
     enabled: true,
     ownerWxid: OWNER,
-    ownerAlias: "abcd2281612947",
+    ownerAlias: "abcd10001",
     groups: [GROUP],
     groupTriggers: ["大肥鱼", "/"],
     groupReplyWindowMs: 60_000,

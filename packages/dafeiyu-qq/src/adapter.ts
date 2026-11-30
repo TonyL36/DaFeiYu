@@ -236,7 +236,7 @@ export class QQAdapter {
   /** 非主人用的受限 Agent（禁用写文件/执行命令/派生代理）。 */
   private agentGuest?: QqAgent;
   private visionEnabled: boolean;
-  /** 主人的 QQ UID（DAFEIYU_QQ_OWNER_ID，默认 2281612947）。主人可用完整工具集。 */
+  /** 主人的 QQ UID（DAFEIYU_QQ_OWNER_ID，默认 10001）。主人可用完整工具集。 */
   private ownerId: number;
   /** 允许响应的群号白名单；空集合=不响应任何群消息。 */
   private groupWhitelist: Set<number>;
@@ -280,7 +280,7 @@ export class QQAdapter {
     this.groupRateWindowMs = Number(process.env.DAFEIYU_QQ_GROUP_RATE_WINDOW_MS ?? 60_000);
     this.groupRateMax = Number(process.env.DAFEIYU_QQ_GROUP_RATE_MAX ?? 2);
     this.healthWarnMs = Number(process.env.DAFEIYU_QQ_HEALTH_WARN_MS ?? 60_000);
-    this.ownerId = options.ownerId ?? Number(process.env.DAFEIYU_QQ_OWNER_ID ?? 2281612947);
+    this.ownerId = options.ownerId ?? Number(process.env.DAFEIYU_QQ_OWNER_ID ?? 10001);
     this.groupWhitelist = new Set(
       options.groups ??
         String(process.env.DAFEIYU_QQ_GROUPS ?? "")

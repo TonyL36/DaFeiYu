@@ -46,9 +46,9 @@
 
 | 项 | 实测结果 | 采集方式 |
 | --- | --- | --- |
-| 机器人登录号 | `wxid_xlefails20ou22`（昵称 骆谨旸） | `WeChatDB().get_self_info()` |
-| 主人微信号 | `abcd2281612947` → 解析为 `wxid_ixm06vhtdt0a22`（备注「主」） | `WeChatDB().search_contact()` |
-| 数据目录 | `E:\xwechat_files\wxid_xlefails20ou22_e8c9` | `db.list_accounts()` |
+| 机器人登录号 | `wxid_bot0001`（昵称 骆谨旸） | `WeChatDB().get_self_info()` |
+| 主人微信号 | `abcd10001` → 解析为 `wxid_owner0001`（备注「主」） | `WeChatDB().search_contact()` |
+| 数据目录 | `E:\xwechat_files\wxid_bot0001_e8c9` | `db.list_accounts()` |
 | 群 ID 形态 | `10891199287@chatroom` | `get_sessions()` |
 | 群消息正文 | 带 `wxid_xxx:\n` 前缀（发送者 wxid 也在 `sender_username` 单列） | `get_messages()` |
 | 发送可用性 | filehelper 收到测试消息，DB 复核一致 | 实跑 |
@@ -240,7 +240,7 @@ export interface RedPacketHook {
 
 ## 12. 实机验收记录（2026-11-30）
 
-环境：微信 4.x；机器人 `wxid_xlefails20ou22`（骆谨旸），主人 `wxid_ixm06vhtdt0a22`（abcd2281612947）。
+环境：微信 4.x；机器人 `wxid_bot0001`（骆谨旸），主人 `wxid_owner0001`（abcd10001）。
 
 ### 12.1 私聊全链路（已通过）
 
@@ -249,7 +249,7 @@ export interface RedPacketHook {
 | Node 控制口 `GET /internal/health` / `GET /internal/state` | 200；`online=true`、`listenerRunning=true`、两个 Agent 均可用 |
 | Node 控制口缺 token | 401 |
 | `POST /internal/send-private` → sidecar `/send` → 微信 | `{ok:true, delivered:true}`，耗时 8.5s（`verify=false`） |
-| 数据库回读 | local_id 5 = 自检消息，`sender_username=wxid_xlefails20ou22` |
+| 数据库回读 | local_id 5 = 自检消息，`sender_username=wxid_bot0001` |
 | 主人真实提问「你是大肥鱼吗？」→ Agent 回复 | 13s 后落库：local_id 3（主人）/4（回复「是我，大肥鱼本鱼…」） |
 | sidecar `Listener` → `POST /internal/ingest` | 新消息到达 Node 并进入适配器；自身消息判定 `ignored-self`，不自回 |
 | sidecar 鉴权 | 缺 token → 401；非回环 Host → 403 |
@@ -264,5 +264,5 @@ export interface RedPacketHook {
 ### 12.3 群聊实测与封停
 
 - 群 `10891199287@chatroom` 一次 `POST /send-group`（`at:[]`、`verify:false`）返回 `{ok:true}`、耗时 6.2s，但随后数据库出现 `revokemsg`（「你撤回了一条消息」），即消息发出后被撤回。
-- 用户随后要求**停止一切群聊实测**，只允许对主人 `abcd2281612947` 私聊验证。因此验收项 A3/A4/A5 的真实群验证**未执行**，当前仅有适配器单测覆盖（群白名单、前缀/@ 触发、60s/2 条限流、红包只识别不抢、插件接管）。
+- 用户随后要求**停止一切群聊实测**，只允许对主人 `abcd10001` 私聊验证。因此验收项 A3/A4/A5 的真实群验证**未执行**，当前仅有适配器单测覆盖（群白名单、前缀/@ 触发、60s/2 条限流、红包只识别不抢、插件接管）。
 - 后续动作：由用户指定测试群后再验收 A3–A5；同时排查发送延迟、`@` 行为与群发频率对撤回的影响。

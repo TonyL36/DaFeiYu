@@ -77,7 +77,7 @@ MVP3 需要给「大肥鱼」加上 B 站能力（设计文档 R3：能搜索/�
 
 ### 账号分工（2026-11-28 落地）
 
-- **浏览 / 值班账号**：B 站 UID `1728219607`（第二个账号；凭证落在本机 `$DSH_HOME/bili-duty/bili_credential.json`，不进仓库）。
-- **日报私信接收账号**：B 站 UID `387523009`（= 插件 `dmUid`；日报私信发给它）。
-- **日报 QQ 推送**：QQ `2281612947`（**主人始终收**；`data/qq/config.json` 的 `biliPushEnabled` 是总开关，`biliPushTargets` 是「额外收件人」，留空就只推主人——2026-11-30 修正，此前是「填了就不推主人」）。旧 `DAFEIYU_BILI_PUSH_UID` 已移除。
-- 用账号 A 浏览、推给账号 B，绕开 B 站「不能给自己发私信」（code 21026）。原账号凭证备份于 `bili_credential.387523009.bak.json`。
+- **浏览 / 值班账号**：B 站 UID `10005`（第二个账号；凭证落在本机 `$DSH_HOME/bili-duty/bili_credential.json`，不进仓库）。
+- **日报私信接收账号**：B 站 UID `10004`（= 插件 `dmUid`；日报私信发给它）。
+- **日报 QQ 推送**：QQ `10001`（**主人始终收**；`data/qq/config.json` 的 `biliPushEnabled` 是总开关，`biliPushTargets` 是「额外收件人」，留空就只推主人——2026-11-30 修正，此前是「填了就不推主人」）。旧 `DAFEIYU_BILI_PUSH_UID` 已移除。
+- 用账号 A 浏览、推给账号 B，绕开 B 站「不能给自己发私信」（code 21026）。原账号凭证备份于 `bili_credential.10004.bak.json`。

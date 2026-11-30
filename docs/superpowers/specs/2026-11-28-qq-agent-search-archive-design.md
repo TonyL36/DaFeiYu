@@ -95,7 +95,7 @@ B 站原生值班 -> 原始日报 -> QQ 推送桥 -> QQ 平台回执
 - 温和小傲娇：平辈口语，偶尔轻微嘴硬；不辱骂、不每句玩梗、不机械自我介绍。专业问题允许必要结构，新闻和安慰场景不强行傲娇。
 - 不把未经核实的角色起源写成历史事实；人设只影响表达，不改变身份诚实、权限或事实判断。
 - 关键词：`AI`、`算法`、`俄乌局势`、`中美关系`、`国际新闻`。
-- 浏览账号 B 站 UID `1728219607`；推送目的地 QQ `2281612947` 和 B 站 UID `387523009`。
+- 浏览账号 B 站 UID `10005`；推送目的地 QQ `10001` 和 B 站 UID `10004`。
 - 继续 `autoComment=false`、`replyToComments=false`、`dmMode=only`；不自建审批，不增加 `force` 绕过入口。
 - QQ 推送运行参数需单独核实；文档记录或测试样例中的 QQ 号不能证明运行中已经启用。
 
@@ -109,8 +109,8 @@ data/archive/
   chats/qq/<bot-id>/<user-id>/YYYY-MM/YYYY-MM-DD.jsonl
   chats/qq/<bot-id>/<user-id>/YYYY-MM/YYYY-MM-DD.md
   reports/bilibili/YYYY-MM/YYYY-MM-DD/<content-hash>.md
-  pushes/qq/2281612947/YYYY-MM/YYYY-MM-DD/<delivery-id>.md
-  pushes/bilibili/387523009/YYYY-MM/YYYY-MM-DD/<delivery-id>.md
+  pushes/qq/10001/YYYY-MM/YYYY-MM-DD/<delivery-id>.md
+  pushes/bilibili/10004/YYYY-MM/YYYY-MM-DD/<delivery-id>.md
   deliveries/YYYY-MM/YYYY-MM-DD.jsonl
   sources/YYYY-MM/YYYY-MM-DD/<turn-id>.json
   state/

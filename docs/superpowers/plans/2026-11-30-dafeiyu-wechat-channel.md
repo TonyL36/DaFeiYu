@@ -35,8 +35,8 @@
 
 | 事实 | 证据来源 |
 | --- | --- |
-| 机器人登录号 `wxid_xlefails20ou22`（昵称 骆谨旸） | `WeChatDB().get_self_info()` 实跑 |
-| 主人微信号 `abcd2281612947` → `wxid_ixm06vhtdt0a22`（备注「主」） | `WeChatDB().search_contact()` 实跑 |
+| 机器人登录号 `wxid_bot0001`（昵称 骆谨旸） | `WeChatDB().get_self_info()` 实跑 |
+| 主人微信号 `abcd10001` → `wxid_owner0001`（备注「主」） | `WeChatDB().search_contact()` 实跑 |
 | 微信数据目录 `E:\xwechat_files\wxid_*` | `db.list_accounts()` 实跑 |
 | 群 ID 形如 `10891199287@chatroom`，群消息 `content` 带 `wxid_xxx:\n` 前缀 | `get_messages()` 实跑 |
 | 发送链路已通：filehelper 收到「大肥鱼微信通道连通性测试 18:25」 | 实跑复核 |
@@ -83,7 +83,7 @@
 **验收**
 
 - `curl :8082/health` 返回真实 wxid
-- 向主人 `wxid_ixm06vhtdt0a22` 发一条测试消息，数据库可回读
+- 向主人 `wxid_owner0001` 发一条测试消息，数据库可回读
 - 在测试群被 @ 后，`/messages` 能看到带 `sender_username` 的群消息
 - 缺 token → 401；非回环 Host → 403
 
@@ -92,7 +92,7 @@
 **产出**
 
 - `src/config.ts`（照抄 QQ `config.ts` 模式：字段白名单、原子写、不抛异常）
-  - `ownerWxid`（默认 `wxid_ixm06vhtdt0a22`）
+  - `ownerWxid`（默认 `wxid_owner0001`）
   - `groups: string[]`（群白名单，`@chatroom` 形式）
   - `groupTriggers: string[]`（默认 `["大肥鱼","肥鱼","鱼鱼","/"]`）
   - `enabled`、`autostartListener`
