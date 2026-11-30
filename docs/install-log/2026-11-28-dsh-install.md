@@ -1,5 +1,7 @@
 # DSH 安装留痕 · 2026-11-28
 
+> 历史证据说明：本文按时间追加，前面的失败、待办和“完成清单”可能已由后续记录更新，不单独代表当前运行状态。当前事实和剩余验收以 [项目主清单](../project-checklist.md) 为准，原始命令输出保留不改写。
+
 对应计划：`docs/superpowers/plans/2026-11-28-mvp1-foundation.md` → **Task 1：记录 DSH 侦察结果**。
 
 **本机环境**
@@ -535,5 +537,4 @@ MVP1 的 `dafeiyu-router` 原只是独立可测模块，未接进 DSH 的选模�
 1. `cd packages/dafeiyu-router; npm start` → 监听 8787
 2. `$env:DSH_HOME="d:\DaFeiYu\.dsh"; npx -y @deepseek-ai/dsh@0.2.2-rc.5 web`
 3. DSH 默认走代理，无需手动选模型
-
 

@@ -1,5 +1,7 @@
 # 大肥鱼 MVP1（地基）实现计划
 
+> 历史计划说明（2026-11-28 核对）：本文保留最早步骤及当时的未勾选项，不代表当前所有任务均未完成。Task 1–9 的实际交付与剩余项见 [项目主清单](../../project-checklist.md)。代码已包含后续扩展，执行前以当前源码为准；本文的提交示例不是新的提交授权。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在本机把 DSH（DeepSeek Harness）跑起来、接入自有模型 API、跑通本地对话，并产出「大肥鱼」人设与已通过单测的 `dafeiyu-router` 两层路由模块。

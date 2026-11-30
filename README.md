@@ -1,12 +1,20 @@
 # 大肥鱼（DaFeiYu）
 
-自研的 DSH 插件基座个人 AI 伙伴：本地对话 + （后续）QQ 通道 + B 站能力 + 服务器常驻。
+基于 DSH 的个人 AI 伙伴。当前已有本地路由、QQ 私聊文字通道、**微信个人号私聊通道（本机实测通过）**和部分 B 站能力；服务器常驻尚未交付。
+
+## 当前进度
+
+以 [项目主清单](docs/project-checklist.md) 为唯一当前状态入口，包含原始 R1–R7、最早 MVP1 任务和剩余执行顺序。
+
+已确认下一阶段包含 QQ 原生搜索、多轮对话、分类归档、统一人设，以及 **QQ 看图 + 本地表情库**，不包含实时生图。设计获批不表示这些功能已经上线。
 
 ## 目录
 - `docs/superpowers/specs/` — 设计文档
 - `docs/superpowers/plans/` — 实现计划
 - `docs/install-log/` — 安装留痕
 - `packages/dafeiyu-router/` — 模型两层路由（免费模型 / 千问，可择 DeepSeek）
+- `packages/dafeiyu-qq/` — QQ 私聊文字通道与 B 站日报桥
+- `packages/dafeiyu-wechat/` — 微信个人号通道（Node 适配器 + 本地 Python UIA/DB sidecar）
 - `config/persona/` — 大肥鱼人设
 
 ## 快速开始（本地对话）
@@ -51,7 +59,7 @@ DSH 已预配置为默认走 `dafeiyu-router` 代理——你不需要手动选�
 
 ```
 cd packages/dafeiyu-router
-npm test        # 25 个测试
+npm test        # 运行当前路由测试，验收记录见项目主清单
 npm start       # 启动代理（端口 8787）
 ```
 
@@ -63,6 +71,29 @@ npm start       # 启动代理（端口 8787）
 - `src/server.ts` — HTTP 代理服务
 
 注册表在项目根 `dafeiyu.providers.yml`（不含密钥）。换供应商只改这个文件。
+
+## 微信通道（个人号，本机私聊实测通过）
+
+读走本地库解密（SQLCipher），写走 UIA 点击/Layout（微信窗口需保持可交互）。两个进程都只绑 `127.0.0.1`，缺 token 不启动。
+
+```powershell
+# 1. sidecar（127.0.0.1:8082）
+cd packages/dafeiyu-wechat/sidecar
+$env:DAFEIYU_WECHAT_SIDECAR_TOKEN="<随机串>"
+$env:DAFEIYU_WECHAT_CONTROL_TOKEN="<随机串>"
+python wechat_sidecar.py
+
+# 2. Node 通道（控制口 127.0.0.1:8083，面板后续从这里接）
+cd packages/dafeiyu-wechat
+$env:DAFEIYU_WECHAT_SIDECAR_TOKEN="<同上>"
+$env:DAFEIYU_WECHAT_CONTROL_TOKEN="<同上>"
+npm start
+```
+
+- 权限：主人私聊 → 完整工具集；其他私聊与所有群聊 → 受限工具集（无 shell/文件/子代理等）
+- 群聊默认不响应，需在 `data/wechat/config.json` 的 `groups` 里加 `xxx@chatroom` 白名单
+- 停用：`$env:DAFEIYU_WECHAT=0`
+- 设计、风险与实机验收记录：[微信通道设计](docs/superpowers/specs/2026-11-30-dafeiyu-wechat-design.md)
 
 ## 安全
 - 密钥只放本机 `.env` / DSH Settings，绝不入库。
