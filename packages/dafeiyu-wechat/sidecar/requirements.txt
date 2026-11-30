@@ -1,0 +1,13 @@
+# 大肥鱼微信 sidecar 依赖
+# ---------------------------------------------------------------------------
+# 只依赖一个包：wechatauto（PyPI 上的发行名是 wechatauto-replica）。
+#   pip install -r requirements.txt
+#
+# 它是「微信 4.x 本地库解密 + UIA/OCR 点击」的双引擎实现：
+#   - 读：SQLCipher 4 数据库（contact.db / session.db / message_*.db）解密
+#   - 写：UIAutomation 优先，失败时降级到坐标 + OCR
+# 它自己的依赖（PySide6 无关，主要是 pillow / psutil / pywin32 系）
+# 由 pip 自动解析，这里不重复锁定，避免版本漂移互相打架。
+#
+# 注意：本项目只按 AGPL-3.0-only 的调用方使用该库，不修改也不内联其源码。
+wechatauto-replica==1.3.0.2
