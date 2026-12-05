@@ -5,13 +5,51 @@
  * 浏览器入口用密码登录，首次打开页面时设置密码；DAFEIYU_PANEL_TOKEN 只作脚本兼容通路。
  */
 import { mkdir } from "node:fs/promises";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { loadConfig } from "./config.js";
 import { createPanel, PANEL_VERSION } from "./server.js";
 import { AuditLog } from "./store/audit.js";
 
+/**
+ * 单实例锁：两个面板进程同时写同一个 `data/panel/audit.jsonl` 会各自缓存链尾，
+ * 并发追加出重复 seq，审计链就断了（2026-12-05 实际发生过一次）。
+ * 锁文件里存 PID；PID 还活着就拒绝启动，进程退出时删锁。
+ */
+function acquireInstanceLock(dataDir: string): () => void {
+  const file = join(dataDir, "panel.lock");
+  let existing = 0;
+  try {
+    existing = Number(readFileSync(file, "utf8").trim()) || 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (existing && existing !== process.pid) {
+    let alive = true;
+    try {
+      process.kill(existing, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") alive = false;
+    }
+    if (alive) {
+      throw new Error(`已有面板进程在使用同一个数据目录（pid=${existing}）。先关掉它，或换 DAFEIYU_PANEL_DATA_DIR。`);
+    }
+  }
+  writeFileSync(file, String(process.pid), "utf8");
+  return () => {
+    try {
+      if (readFileSync(file, "utf8").trim() === String(process.pid)) unlinkSync(file);
+    } catch {
+      /* 锁已不在 */
+    }
+  };
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   await mkdir(config.dataDir, { recursive: true });
+  const releaseLock = acquireInstanceLock(config.dataDir);
+  process.on("exit", releaseLock);
 
   const audit = new AuditLog(config.auditFile);
   await audit.append({

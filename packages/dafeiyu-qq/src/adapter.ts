@@ -17,12 +17,20 @@ import { ConversationStore, type ChatMessage } from "./history";
 import type { MemoryStore } from "./memory";
 import { Archive } from "./archive";
 import type { QqConfig } from "./config";
-import { QqAgent, type AgentTurn } from "./agent";
+import {
+  QqAgent,
+  agentFailureNotice,
+  clampTimeoutMs,
+  DEFAULT_GUEST_TIMEOUT_MS,
+  DEFAULT_OWNER_TIMEOUT_MS,
+  type AgentTurn,
+} from "./agent";
 import { resolveStyleFragment } from "./style";
+import { resolveProfileMemo } from "./profile";
 import { EmojiLibrary } from "./emoji";
 import { StickerService } from "./sticker";
 import type { Segment } from "./nekowhale/types.js";
-import { toPlainText, splitForQQ } from "./format";
+import { toPlainText, splitForQQ, stripStickerMarks } from "./format";
 
 /** Phrases that trigger an on-demand Bilibili report (no model call). */
 const BILI_REPORT_TRIGGERS = ["b站日报", "b站播报", "刷b站", "今天有啥", "今天有什么"];
@@ -125,6 +133,8 @@ export interface QQAdapterOptions {
   groups?: number[];
   /** 主人 QQ 号（可用完整工具集）；默认 DAFEIYU_QQ_OWNER_ID。 */
   ownerId?: number;
+  /** 主人每轮原生 Agent 的上限（毫秒）；默认 15 分钟，运行时可改（面板热加载）。 */
+  agentTimeoutMs?: number;
   /** 本地表情库（DAFEIYU_QQ_EMOJI=0 关闭）。 */
   emoji?: EmojiLibrary;
   /** 大肥鱼表情包服务（nekowhale），用于表情搜索和 [sticker:REF] 回复标记。 */
@@ -235,6 +245,8 @@ export class QQAdapter {
   private agent?: QqAgent;
   /** 非主人用的受限 Agent（禁用写文件/执行命令/派生代理）。 */
   private agentGuest?: QqAgent;
+  /** 主人每轮原生 Agent 的上限（毫秒）；面板改配置后热更新。 */
+  private agentTimeoutMs: number;
   private visionEnabled: boolean;
   /** 主人的 QQ UID（DAFEIYU_QQ_OWNER_ID，默认 10001）。主人可用完整工具集。 */
   private ownerId: number;
@@ -292,15 +304,32 @@ export class QQAdapter {
     // 原生 Agent：默认启用（DAFEIYU_QQ_AGENT=0 关闭）。起不来就退回单轮转发，
     // 但要出声——静默降级会让「我能搜索」变成错觉。
     // 主人用完整工具集（可开发），非主人用受限工具集（只能搜+聊，不能动程序）。
+    this.agentTimeoutMs = clampTimeoutMs(options.agentTimeoutMs, DEFAULT_OWNER_TIMEOUT_MS);
     if (options.agent) {
       this.agent = options.agent;
     } else if (!isOff(process.env.DAFEIYU_QQ_AGENT)) {
       try {
-        this.agent = new QqAgent({ persona: this.persona });
-        this.agentGuest = new QqAgent({ persona: this.persona, restricted: true });
-        console.log(`[dafeiyu-qq] 原生 Agent 已启用（主人=${this.ownerId} 用完整工具，其他人用受限工具）`);
+        this.agent = new QqAgent({ persona: this.persona, timeoutMs: this.agentTimeoutMs });
       } catch (err) {
         console.error("[dafeiyu-qq] 原生 Agent 启用失败，退回单轮转发：", err);
+      }
+      // 受限 Agent 单独兜：它起不来只影响非主人（退回单轮转发），
+      // 绝不能因此让非主人借用主人的全工具 Agent。
+      try {
+        this.agentGuest = new QqAgent({
+          persona: this.persona,
+          restricted: true,
+          timeoutMs: DEFAULT_GUEST_TIMEOUT_MS,
+        });
+      } catch (err) {
+        console.error("[dafeiyu-qq] 受限 Agent 启用失败，非主人退回单轮转发：", err);
+      }
+      if (this.agent) {
+        console.log(
+          `[dafeiyu-qq] 原生 Agent 已启用（主人=${this.ownerId} 用完整工具，其他人${
+            this.agentGuest ? "用受限工具" : "无受限工具，走单轮转发"
+          }；主人单轮上限 ${Math.round(this.agentTimeoutMs / 60_000)} 分钟，超时会主动告知）`,
+        );
       }
     }
 
@@ -527,9 +556,10 @@ export class QQAdapter {
     const { past, styleFragment, memory } = this.buildContext(event, key);
 
     // 原生 Agent 路线：有搜索、接得住多轮。失败就退回单轮转发，但要说明。
-    // 主人用完整工具集（可开发），非主人用受限工具集（只能搜+聊）。
+    // 主人用完整工具集（可开发），非主人只准用受限工具集（只能搜+聊）。
+    // 非主人绝不回落 this.agent：那等于把主人的写文件/执行命令权限发给陌生人。
     const isOwner = event.user_id === this.ownerId;
-    const activeAgent = isOwner ? this.agent : (this.agentGuest ?? this.agent);
+    const activeAgent = isOwner ? this.agent : this.agentGuest;
     if (activeAgent) {
       try {
         const history: AgentTurn[] = past.map((m) => ({ role: m.role, content: m.content }));
@@ -540,8 +570,12 @@ export class QQAdapter {
           this.archiveChat(key, event, text, reply);
           return reply;
         }
+        // 空答案也等于这轮没跑成：主人得知道，别拿回退回答冒充「我查过了」。
+        if (isOwner) this.tellOwnerAgentFailed(event, undefined);
       } catch (err) {
         console.error("[dafeiyu-qq] 原生 Agent 失败，退回单轮转发：", err);
+        // 主人这条链路失败必须出声（超时 / 起不来 / 崩了），否则他会以为我查过了。
+        if (isOwner) this.tellOwnerAgentFailed(event, err);
       }
     }
 
@@ -551,6 +585,28 @@ export class QQAdapter {
     this.remember(key, modelText, reply);
     this.archiveChat(key, event, text, reply);
     return reply;
+  }
+
+  /**
+   * 主人这轮没跑成时**主动说**：私聊一句「超时/没跑成、下面的回答没查证」。
+   * 群里不刷错误（发到主人私聊）；发不出去只记日志，不影响后面的回退回答。
+   * 这条告知不写进逐字历史（record:false）——它不属于那段对话的「说过的话」。
+   */
+  private tellOwnerAgentFailed(event: MessageEvent, error: unknown): void {
+    const text = agentFailureNotice(error, this.agentTimeoutMs);
+    const target = event.message_type === "private" ? event.user_id : this.ownerId;
+    const delivered = this.sendPrivate(target, text, { record: false });
+    if (delivered) {
+      this.archive?.recordDelivery({
+        channel: "qq",
+        to: String(target),
+        kind: "Agent失败告知",
+        status: "accepted",
+      });
+    }
+    console.warn(
+      `[dafeiyu-qq] 已告知主人本轮失败（${delivered ? "已送达" : "无在线连接，未送达"}）：${text}`,
+    );
   }
 
   /**
@@ -570,7 +626,7 @@ export class QQAdapter {
         userId: event.user_id,
         groupId: event.message_type === "group" ? event.group_id : undefined,
       }),
-      memory: this.memory?.text(key) ?? "",
+      memory: [this.memory?.text(key) ?? "", resolveProfileMemo(key)].filter(Boolean).join("\n\n"),
     };
   }
 
@@ -680,14 +736,22 @@ export class QQAdapter {
   }
 
   /**
-   * 应用面板改过的运行时配置（主人 QQ / 群白名单 / 回放条数），**不重启进程**。
+   * 应用面板改过的运行时配置（主人 QQ / 群白名单 / 回放条数 / 单轮上限），**不重启进程**。
    * 逐字保留天数不在这里：它决定落盘窗口，按下次启动生效（控制口会明确提示）。
    */
-  applyConfig(config: Pick<QqConfig, "ownerQQ" | "groups" | "historyMaxMessages">): void {
+  applyConfig(
+    config: Pick<QqConfig, "ownerQQ" | "groups" | "historyMaxMessages" | "agentTimeoutMs">,
+  ): void {
     if (Number.isInteger(config.ownerQQ) && config.ownerQQ > 0) this.ownerId = config.ownerQQ;
     this.groupWhitelist = new Set(config.groups.filter((n) => Number.isInteger(n) && n > 0));
     if (Number.isInteger(config.historyMaxMessages) && config.historyMaxMessages > 0) {
       this.historyMaxMessages = config.historyMaxMessages;
+    }
+    const timeout = clampTimeoutMs(config.agentTimeoutMs, this.agentTimeoutMs);
+    if (timeout !== this.agentTimeoutMs) {
+      this.agentTimeoutMs = timeout;
+      // 注入的假 Agent（测试）不一定有这个方法；真 Agent 才热更新上限。
+      if (typeof this.agent?.setTimeoutMs === "function") this.agent.setTimeoutMs(timeout);
     }
   }
 
@@ -765,10 +829,10 @@ export class QQAdapter {
    * 「我这儿没接上上下文」——推送与追问在同一条会话里，就必须共享同一段上下文。
    * 只记「确实发出」的那条；离线（返回 false）不记账，避免留下幻觉上下文。
    */
-  sendPrivate(userId: number, text: string): boolean {
+  sendPrivate(userId: number, text: string, opts: { record?: boolean } = {}): boolean {
     const ws = this.anyConnection();
     if (!ws) return false;
-    const plain = toPlainText(text);
+    const plain = stripStickerMarks(toPlainText(text));
     for (const part of splitForQQ(plain)) {
       const action = {
         action: "send_private_msg",
@@ -779,8 +843,9 @@ export class QQAdapter {
     }
     // 推送路径拿不到事件，只能从连接反查 bot 的 self_id 来拼会话键；
     // 查不到（如 NapCat 反向 WS 尚未登记）时只发不记，绝不猜一个键写歪别的会话。
+    // opts.record=false 给「发送方自己负责记账」的调用（补发/漏回补答）用，避免写两遍。
     const selfId = this.selfIdOf(ws);
-    if (selfId !== undefined) {
+    if (opts.record !== false && selfId !== undefined) {
       this.history.append(ConversationStore.key(selfId, userId), "assistant", plain);
     }
     return true;
@@ -848,7 +913,8 @@ export class QQAdapter {
 
   sendReply(ws: WebSocket, event: MessageEvent, text: string) {
     if (event.message_type === "group" && event.group_id) this.recordGroupReply(event.group_id);
-    for (const part of splitForQQ(text)) {
+    // 最后一道闸：没被解析成图片的 [sticker:REF] 绝不能当正文发出去。
+    for (const part of splitForQQ(stripStickerMarks(text))) {
       const params: Record<string, unknown> = { message: [{ type: "text", data: { text: part } }] };
       if (event.message_type === "group") {
         params.group_id = event.group_id;
@@ -899,7 +965,8 @@ export class QQAdapter {
 
     for (const seg of segments) {
       if (seg.type === "text") {
-        const text = seg.text;
+        // 未命中参考名的标记在这里已经被丢弃，再兜一层防解析器漏洞。
+        const text = stripStickerMarks(seg.text);
         if (!text.trim()) continue;
         for (const part of splitForQQ(text)) {
           this.sendMsgRaw(ws, event, [{ type: "text", data: { text: part } }], "reply");

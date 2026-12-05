@@ -1,8 +1,8 @@
 /**
  * 值守：日报为什么没出？
  *
- * B 站登录/扫码重登、日报本轮结果与失败原因、「主动看视频」按钮、日报与推送归档、给主人留言。
- * 所有写操作（跑一轮 / 发消息）都要二次密码。
+ * B 站登录/扫码重登已移到「登录」页；本页是 B 站值守、日报、主动看视频、归档与关键词。
+ * 所有写操作（跑一轮 / 改关键词）都要二次密码。
  */
 import { useEffect, useState } from "react";
 import { ApiError, api, errorText } from "../api";
@@ -11,6 +11,7 @@ import { Badge, Btn, Card, ConfirmButton, Empty, LogLines, Notice, Stat, type To
 import { fmtDuration, fmtTime } from "../lib/format";
 import { usePoll } from "../lib/hooks";
 import type {
+  BiliNotebookResponse,
   BiliReportData,
   BiliStatusData,
   BiliWatchedData,
@@ -28,7 +29,6 @@ interface Msg {
 }
 
 const POLL_MS = 2_500;
-const OWNER_TEXT_MAX = 2000;
 
 const STATE_TEXT: Record<LoginState, string> = {
   waiting: "等待扫码",
@@ -38,59 +38,13 @@ const STATE_TEXT: Record<LoginState, string> = {
   unknown: "状态未知",
 };
 
-export function DutyView({ onOpenAccount }: { onOpenAccount: () => void }) {
-  const bili = usePoll(() => api<Upstream<BiliStatusData>>("GET", "/api/bili/status"), 15_000);
-  const qq = usePoll(() => api<Upstream<QQStateData>>("GET", "/api/qq/state"), 15_000);
-  const report = usePoll(() => api<Upstream<BiliReportData>>("GET", "/api/bili/report"), 60_000);
-  const watched = usePoll(() => api<Upstream<BiliWatchedData>>("GET", "/api/bili/watched", { query: { limit: 60 } }), 60_000);
-  const refreshStatus = bili.refresh;
-  const upstream = bili.data;
-  const data = upstream?.data;
-  const qqData = qq.data?.data;
-  const reportData = report.data?.data;
-  const watchedData = watched.data?.data;
-  const rows: BiliWatchedRow[] = watchedData?.rows ?? [];
-
-  // 关键词编辑器：以插件当前配置为初值，用户改动后（dirty）不再被轮询覆盖。
-  const serverKeywords = data?.config?.keywords ?? [];
-  const keywordsText = serverKeywords.join("\n");
-  const [kwText, setKwText] = useState("");
-  const [kwDirty, setKwDirty] = useState(false);
-  const [kwBusy, setKwBusy] = useState(false);
-  const [kwMsg, setKwMsg] = useState<Msg | null>(null);
-
-  useEffect(() => {
-    if (kwDirty) return;
-    setKwText(keywordsText);
-  }, [keywordsText, kwDirty]);
-
-  const [runBusy, setRunBusy] = useState(false);
-  const [runMsg, setRunMsg] = useState<Msg | null>(null);
-
+/** B 站扫码登录/重登卡：单独放在「登录」页（QQ / 微信 / B 站登录集中一处）。 */
+export function BiliLoginCard() {
   const [qr, setQr] = useState("");
   const [loginKey, setLoginKey] = useState("");
   const [loginState, setLoginState] = useState<LoginState | "">("");
   const [loginMsg, setLoginMsg] = useState<Msg | null>(null);
   const [starting, setStarting] = useState(false);
-
-  const [ownerText, setOwnerText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [sendMsg, setSendMsg] = useState<Msg | null>(null);
-
-  async function runNow() {
-    setRunBusy(true);
-    setRunMsg(null);
-    try {
-      const result = await api<Upstream>("POST", "/api/bili/run", { sudo: "让它现在跑一轮日报" });
-      if (result.ok) setRunMsg({ tone: "ok", text: "已触发一轮；结束后状态卡会自己刷新。" });
-      else setRunMsg({ tone: result.reachable ? "warn" : "danger", text: result.error ?? `上游返回 ${result.upstreamStatus ?? "-"}` });
-      await bili.refresh();
-    } catch (err) {
-      setRunMsg({ tone: "danger", text: errorText(err) });
-    } finally {
-      setRunBusy(false);
-    }
-  }
 
   async function startLogin() {
     setStarting(true);
@@ -135,7 +89,6 @@ export function DutyView({ onOpenAccount }: { onOpenAccount: () => void }) {
             setLoginKey("");
             setQr("");
             setLoginMsg({ tone: "ok", text: "登录成功，凭证已由插件写盘。" });
-            await refreshStatus();
           } else if (payload?.state === "expired") {
             stopped = true;
             window.clearInterval(timer);
@@ -157,31 +110,79 @@ export function DutyView({ onOpenAccount }: { onOpenAccount: () => void }) {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [loginKey, refreshStatus]);
+  }, [loginKey]);
 
-  async function sendOwner() {
-    const content = ownerText.trim();
-    if (!content) {
-      setSendMsg({ tone: "warn", text: "先写点什么再发" });
-      return;
-    }
-    setSending(true);
-    setSendMsg(null);
-    try {
-      const result = await api<Upstream>("POST", "/api/qq/send-owner", {
-        body: { text: content },
-        sudo: "给主人发一条私聊",
-      });
-      if (result.ok) {
-        setOwnerText("");
-        setSendMsg({ tone: "ok", text: "已发给主人（收件人由服务端按 ownerId 决定）" });
-      } else {
-        setSendMsg({ tone: result.configured === false ? "warn" : "danger", text: result.error ?? `发送失败（上游 ${result.upstreamStatus ?? "-"}）` });
+  return (
+    <Card
+      title="B 站扫码重登"
+      sub="面板只代理请求，不读取、不回显凭证"
+      actions={
+        <Btn className="btn-sm" onClick={() => void startLogin()} disabled={starting || Boolean(loginKey && qr)}>
+          {starting ? "发起中…" : qr ? "重新发起" : "发起扫码"}
+        </Btn>
       }
+    >
+      {!qr && !loginMsg && <p className="muted">点「发起扫码」，用 B 站手机端扫下面的二维码。</p>}
+      {qr && (
+        <div className="qr-wrap">
+          <img className="qr" src={qr} alt="B 站登录二维码" width={220} height={220} />
+          <div className="qr-side">
+            <Badge tone={loginState === "scanned" ? "info" : "muted"}>
+              {loginState ? STATE_TEXT[loginState] : "准备中"}
+            </Badge>
+            <p className="muted small">二维码有效期有限；过期后重新发起即可。</p>
+          </div>
+        </div>
+      )}
+      {loginMsg && <p className={`msg t-${loginMsg.tone}`}>{loginMsg.text}</p>}
+    </Card>
+  );
+}
+
+export function DutyView({ onOpenLogin }: { onOpenLogin: () => void }) {
+  const bili = usePoll(() => api<Upstream<BiliStatusData>>("GET", "/api/bili/status"), 15_000);
+  const notebook = usePoll(() => api<BiliNotebookResponse>("GET", "/api/bili/notebook"), 30_000);
+  const qq = usePoll(() => api<Upstream<QQStateData>>("GET", "/api/qq/state"), 15_000);
+  const report = usePoll(() => api<Upstream<BiliReportData>>("GET", "/api/bili/report"), 60_000);
+  const watched = usePoll(() => api<Upstream<BiliWatchedData>>("GET", "/api/bili/watched", { query: { limit: 60 } }), 60_000);
+  const upstream = bili.data;
+  const data = upstream?.data;
+  const qqData = qq.data?.data;
+  const reportData = report.data?.data;
+  const watchedData = watched.data?.data;
+  const rows: BiliWatchedRow[] = watchedData?.rows ?? [];
+  const notebookText = notebook.data?.text ?? "";
+  const notebookOpen = notebookText.split(/\r?\n/).filter((line) => /^- \[ \]/.test(line.trim()));
+  const notebookDone = notebookText.split(/\r?\n/).filter((line) => /^- \[[xX]\]/.test(line.trim()));
+
+  // 关键词编辑器：以插件当前配置为初值，用户改动后（dirty）不再被轮询覆盖。
+  const serverKeywords = data?.config?.keywords ?? [];
+  const keywordsText = serverKeywords.join("\n");
+  const [kwText, setKwText] = useState("");
+  const [kwDirty, setKwDirty] = useState(false);
+  const [kwBusy, setKwBusy] = useState(false);
+  const [kwMsg, setKwMsg] = useState<Msg | null>(null);
+
+  useEffect(() => {
+    if (kwDirty) return;
+    setKwText(keywordsText);
+  }, [keywordsText, kwDirty]);
+
+  const [runBusy, setRunBusy] = useState(false);
+  const [runMsg, setRunMsg] = useState<Msg | null>(null);
+
+  async function runNow() {
+    setRunBusy(true);
+    setRunMsg(null);
+    try {
+      const result = await api<Upstream>("POST", "/api/bili/run", { sudo: "让它现在跑一轮日报" });
+      if (result.ok) setRunMsg({ tone: "ok", text: "已触发一轮；结束后状态卡会自己刷新。" });
+      else setRunMsg({ tone: result.reachable ? "warn" : "danger", text: result.error ?? `上游返回 ${result.upstreamStatus ?? "-"}` });
+      await bili.refresh();
     } catch (err) {
-      setSendMsg({ tone: "danger", text: errorText(err) });
+      setRunMsg({ tone: "danger", text: errorText(err) });
     } finally {
-      setSending(false);
+      setRunBusy(false);
     }
   }
 
@@ -220,8 +221,8 @@ export function DutyView({ onOpenAccount }: { onOpenAccount: () => void }) {
       {qqData && !qqData.online && (
         <Notice tone="warn" title="QQ 当前离线，日报可能发不出去">
           已离线 {fmtDuration(qqData.offlineMs)}（最后在线 {fmtTime(qqData.lastOnlineAt)}）。
-          <Btn className="btn-sm" onClick={onOpenAccount}>
-            去账号页一键重登
+          <Btn className="btn-sm" onClick={onOpenLogin}>
+            去登录页一键重登
           </Btn>
         </Notice>
       )}
@@ -285,55 +286,50 @@ export function DutyView({ onOpenAccount }: { onOpenAccount: () => void }) {
           </div>
           {runMsg && <p className={`msg t-${runMsg.tone}`}>{runMsg.text}</p>}
         </Card>
-
-        <Card
-          title="扫码重登"
-          sub="面板只代理请求，不读取、不回显凭证"
-          actions={
-            <Btn className="btn-sm" onClick={() => void startLogin()} disabled={starting || Boolean(loginKey && qr)}>
-              {starting ? "发起中…" : qr ? "重新发起" : "发起扫码"}
-            </Btn>
-          }
-        >
-          {!qr && !loginMsg && <p className="muted">点「发起扫码」，用 B 站手机端扫下面的二维码。</p>}
-          {qr && (
-            <div className="qr-wrap">
-              <img className="qr" src={qr} alt="B 站登录二维码" width={220} height={220} />
-              <div className="qr-side">
-                <Badge tone={loginState === "scanned" ? "info" : "muted"}>
-                  {loginState ? STATE_TEXT[loginState] : "准备中"}
-                </Badge>
-                <p className="muted small">二维码有效期有限；过期后重新发起即可。</p>
-              </div>
-            </div>
-          )}
-          {loginMsg && <p className={`msg t-${loginMsg.tone}`}>{loginMsg.text}</p>}
-        </Card>
       </div>
 
-      <Card title="给主人留言" sub="只发文本；收件人由服务端取 ownerId，面板不提供任意收件人">
-        <div className="compose">
-          <textarea
-            className="textarea"
-            rows={3}
-            maxLength={OWNER_TEXT_MAX}
-            placeholder="想让它私聊提醒你什么"
-            value={ownerText}
-            onChange={(event) => setOwnerText(event.target.value)}
-          />
-          <div className="compose-foot">
-            <span className="muted small">{ownerText.length}/{OWNER_TEXT_MAX}</span>
-            <ConfirmButton
-              label="发送"
-              confirmLabel="确认发给主人"
-              variant="primary"
-              confirmVariant="primary"
-              disabled={sending || !ownerText.trim()}
-              onConfirm={() => void sendOwner()}
-            />
+      <Card
+        title="B站小本本"
+        sub={`只属于 B站，与 QQ/微信 隔离；文件 ${notebook.data?.path ?? ".dsh/bili-duty/notebook.md"}`}
+        actions={
+          <Btn className="btn-sm" onClick={() => void notebook.refresh()} disabled={notebook.loading}>
+            {notebook.loading ? "读取中…" : "刷新"}
+          </Btn>
+        }
+      >
+        {notebook.error && <p className="error-text">{notebook.error}</p>}
+        {notebook.data?.error && <p className="error-text">{notebook.data.error}</p>}
+        {!notebook.data && !notebook.error && <p className="muted">读取中…</p>}
+        {notebook.data && !notebook.data.exists && (
+          <Empty>还没有 B站小本本。B站跑过一轮后，它会把值得跨轮记住的事写进 notebook.md。</Empty>
+        )}
+        {notebook.data?.exists && notebookOpen.length === 0 && notebookDone.length === 0 && (
+          <p className="muted">小本本是空的。它只记录 B站 侧值得跨轮记住的事，不会碰 QQ/微信。</p>
+        )}
+        {notebookOpen.length > 0 && (
+          <div className="field">
+            <span className="field-label">未了结（只有这些会被 B站 值班/私信读到）</span>
+            <ul className="memory-segments">
+              {notebookOpen.map((line, index) => (
+                <li key={`open-${index}`}>
+                  <p className="memory-text">{line.replace(/^- \[ \]\s*/, "")}</p>
+                </li>
+              ))}
+            </ul>
           </div>
-          {sendMsg && <p className={`msg t-${sendMsg.tone}`}>{sendMsg.text}</p>}
-        </div>
+        )}
+        {notebookDone.length > 0 && (
+          <details className="notebook-done">
+            <summary className="muted small">已了结 {notebookDone.length} 条（仅回看）</summary>
+            <ul className="memory-segments">
+              {notebookDone.map((line, index) => (
+                <li key={`done-${index}`}>
+                  <p className="memory-text">{line.replace(/^- \[[xX]\]\s*/, "")}</p>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
       </Card>
 
       <Card

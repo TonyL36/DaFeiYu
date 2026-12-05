@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QQAdapter, buildVisionContent } from "../src/adapter";
+import { AgentTimeoutError } from "../src/agent";
 import { ConversationStore } from "../src/history";
 import type { MemoryStore } from "../src/memory";
 import { extractText, isMessageEvent, extractImages, isStickerImage } from "../src/types";
@@ -374,6 +375,31 @@ describe("QQAdapter.sendReply", () => {
 
     adapter.close();
   });
+
+  it("没被解析成图片的 [sticker:] 标记不会当正文发出去", () => {
+    const sent: string[] = [];
+    const mockWs = { send: (d: string) => sent.push(d) } as unknown as WebSocket;
+    const adapter = new QQAdapter({ port: 0 });
+
+    const event = {
+      time: 1,
+      self_id: 10001,
+      post_type: "message",
+      message_type: "private",
+      message_id: 1,
+      user_id: 20001,
+      message: [{ type: "text", data: { text: "hi" } }],
+      raw_message: "hi",
+    } as never;
+
+    adapter.sendReply(mockWs, event, "好的[sticker:绝对不存在的名字]收到");
+
+    expect(sent).toHaveLength(1);
+    const action = JSON.parse(sent[0]);
+    expect(action.params.message).toEqual([{ type: "text", data: { text: "好的收到" } }]);
+
+    adapter.close();
+  });
 });
 
 describe("QQAdapter 群聊按「每群一份」隔离，并标注发言人", () => {
@@ -538,7 +564,7 @@ describe("QQAdapter native agent", () => {
     vi.stubGlobal("fetch", fetchMock);
     const agent = { ask: async () => "本鱼在，说吧" };
 
-    const adapter = new QQAdapter({ port: 0, agent: agent as never });
+    const adapter = new QQAdapter({ port: 0, agent: agent as never, ownerId: 20001 });
     const event = {
       time: 1,
       self_id: 10001,
@@ -570,7 +596,12 @@ describe("QQAdapter native agent", () => {
       },
     };
 
-    const adapter = new QQAdapter({ port: 0, routerUrl: "http://test-router/v1", agent: agent as never });
+    const adapter = new QQAdapter({
+      port: 0,
+      routerUrl: "http://test-router/v1",
+      agent: agent as never,
+      ownerId: 20001,
+    });
     const event = {
       time: 1,
       self_id: 10001,
@@ -586,6 +617,159 @@ describe("QQAdapter native agent", () => {
     expect(reply).toBe("回退回答");
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
+    adapter.close();
+  });
+
+  it("非主人借不到主人的全工具 Agent：没有受限 Agent 就走单轮转发", async () => {
+    const fakeResp = new Response(JSON.stringify({ choices: [{ message: { content: "路由回答" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(fakeResp);
+    vi.stubGlobal("fetch", fetchMock);
+    const ask = vi.fn(async () => "来自全工具 Agent");
+
+    const adapter = new QQAdapter({ port: 0, routerUrl: "http://test-router/v1", agent: { ask } as never });
+    const event = {
+      time: 1,
+      self_id: 10001,
+      post_type: "message",
+      message_type: "private",
+      message_id: 1,
+      user_id: 20001,
+      message: [{ type: "text", data: { text: "在吗" } }],
+      raw_message: "在吗",
+    } as never;
+
+    const reply = await adapter.handleMessage(event);
+    expect(ask).not.toHaveBeenCalled();
+    expect(reply).toBe("路由回答");
+
+    adapter.close();
+  });
+
+  it("主人那条链路超时：主动私聊告知，回退回答照发", async () => {
+    const fakeResp = new Response(JSON.stringify({ choices: [{ message: { content: "回退回答" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(fakeResp));
+    const agent = {
+      ask: async () => {
+        throw new AgentTimeoutError(900_000);
+      },
+    };
+
+    const adapter = new QQAdapter({
+      port: 0,
+      routerUrl: "http://test-router/v1",
+      agent: agent as never,
+      ownerId: 20001,
+      agentTimeoutMs: 900_000,
+    });
+    const notify = vi.spyOn(adapter, "sendPrivate").mockReturnValue(true);
+    const event = {
+      time: 1,
+      self_id: 10001,
+      post_type: "message",
+      message_type: "private",
+      message_id: 1,
+      user_id: 20001,
+      message: [{ type: "text", data: { text: "帮我查一下" } }],
+      raw_message: "帮我查一下",
+    } as never;
+
+    const reply = await adapter.handleMessage(event);
+    expect(reply).toBe("回退回答");
+    expect(notify).toHaveBeenCalledTimes(1);
+    const [uid, text] = notify.mock.calls[0] as [number, string];
+    expect(uid).toBe(20001);
+    expect(text).toContain("超时");
+    expect(text).toContain("15 分钟");
+    expect(text).toContain("没查证");
+
+    adapter.close();
+  });
+
+  it("主人那条链路给了空答案：也要主动说，而不是静默换成单轮回答", async () => {
+    const fakeResp = new Response(JSON.stringify({ choices: [{ message: { content: "回退回答" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(fakeResp));
+    const agent = { ask: async () => null };
+
+    const adapter = new QQAdapter({
+      port: 0,
+      routerUrl: "http://test-router/v1",
+      agent: agent as never,
+      ownerId: 20001,
+    });
+    const notify = vi.spyOn(adapter, "sendPrivate").mockReturnValue(true);
+    const event = {
+      time: 1,
+      self_id: 10001,
+      post_type: "message",
+      message_type: "private",
+      message_id: 1,
+      user_id: 20001,
+      message: [{ type: "text", data: { text: "在吗" } }],
+      raw_message: "在吗",
+    } as never;
+
+    await adapter.handleMessage(event);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(String(notify.mock.calls[0]?.[1])).toContain("没跑成");
+
+    adapter.close();
+  });
+
+  it("非主人没有受限 Agent、只走单轮转发：不会误给主人发失败告知", async () => {
+    const fakeResp = new Response(JSON.stringify({ choices: [{ message: { content: "路由器回答" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(fakeResp));
+    const guest = {
+      ask: async () => {
+        throw new Error("guest agent blew up");
+      },
+    };
+
+    const adapter = new QQAdapter({
+      port: 0,
+      routerUrl: "http://test-router/v1",
+      agent: guest as never,
+      ownerId: 20001,
+    });
+    // 测试里没有受限 Agent，非主人本来就只走单轮转发；这里确认不会误把主人当收件人。
+    const notify = vi.spyOn(adapter, "sendPrivate").mockReturnValue(true);
+    const event = {
+      time: 1,
+      self_id: 10001,
+      post_type: "message",
+      message_type: "private",
+      message_id: 1,
+      user_id: 20002,
+      message: [{ type: "text", data: { text: "在吗" } }],
+      raw_message: "在吗",
+    } as never;
+
+    const reply = await adapter.handleMessage(event);
+    expect(reply).toBe("路由器回答");
+    expect(notify).not.toHaveBeenCalled();
+
+    adapter.close();
+  });
+
+  it("面板改单轮上限：热更新到 Agent，不重启进程", () => {
+    const setTimeoutMs = vi.fn();
+    const agent = { ask: async () => "嗯", setTimeoutMs };
+
+    const adapter = new QQAdapter({ port: 0, agent: agent as never, ownerId: 20001 });
+    adapter.applyConfig({ ownerQQ: 20001, groups: [], historyMaxMessages: 12, agentTimeoutMs: 600_000 });
+
+    expect(setTimeoutMs).toHaveBeenCalledWith(600_000);
     adapter.close();
   });
 });

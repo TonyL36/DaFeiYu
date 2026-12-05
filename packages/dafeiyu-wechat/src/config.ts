@@ -22,12 +22,23 @@ export interface WeChatConfig {
   groups: string[];
   /** 群内触发前缀。 */
   groupTriggers: string[];
+  /** 机器人在群里的额外昵称（群昵称可能和全局昵称不同，用于 @ 识别）。 */
+  selfNicknames?: string[];
   /** 群回复限流窗口（毫秒）。 */
   groupReplyWindowMs: number;
   /** 群回复限流窗口内最多回复条数。 */
   groupReplyMax: number;
+  /** 群回复方式：quote=引用原消息 / at=@ 发起人 / text=纯文本直发。 */
+  groupReplyMode: GroupReplyMode;
+  /** 群回复策略：monitor=窗口聚合打分挑前N条 / all=全回 / mention=@/前缀点名才回。 */
+  groupReplyStrategy: GroupReplyStrategy;
   /** 每条回复回放多少条历史。 */
   historyMaxMessages: number;
+  /** 微信窗口几何（屏幕像素）：发送时按它定位/置前窗口。面板可配置。 */
+  windowX: number;
+  windowY: number;
+  windowWidth: number;
+  windowHeight: number;
   /** Python sidecar 端口。 */
   sidecarPort: number;
   /** 内部控制口端口。 */
@@ -46,6 +57,22 @@ export const DEFAULT_GROUP_TRIGGERS = ["大肥鱼", "肥鱼", "鱼鱼", "/"];
 export const GROUP_REPLY_WINDOW_LIMIT = 600_000;
 export const GROUP_REPLY_MAX_LIMIT = 20;
 export const GROUPS_LIMIT = 50;
+export type GroupReplyMode = "quote" | "at" | "text";
+export const GROUP_REPLY_MODES = ["quote", "at", "text"] as const;
+export const DEFAULT_GROUP_REPLY_MODE: GroupReplyMode = "quote";
+export type GroupReplyStrategy = "monitor" | "all" | "mention";
+export const GROUP_REPLY_STRATEGIES = ["monitor", "all", "mention"] as const;
+export const DEFAULT_GROUP_REPLY_STRATEGY: GroupReplyStrategy = "monitor";
+/** 微信窗口默认几何：与 sidecar 内置默认（`WINDOW_X/Y/W/H`）一致。 */
+export const DEFAULT_WINDOW_X = 80;
+export const DEFAULT_WINDOW_Y = 40;
+export const DEFAULT_WINDOW_WIDTH = 1180;
+export const DEFAULT_WINDOW_HEIGHT = 980;
+/** 位置允许负值（多显示器在左侧时 x 可为负）。 */
+export const WINDOW_POS_MIN = -10_000;
+export const WINDOW_POS_MAX = 10_000;
+export const WINDOW_SIZE_MIN = 200;
+export const WINDOW_SIZE_MAX = 8_000;
 
 /** 可写字段白名单：控制口/面板只接受这些键。 */
 export const WECHAT_CONFIG_KEYS = [
@@ -54,9 +81,16 @@ export const WECHAT_CONFIG_KEYS = [
   "ownerAlias",
   "groups",
   "groupTriggers",
+  "selfNicknames",
   "groupReplyWindowMs",
   "groupReplyMax",
+  "groupReplyMode",
+  "groupReplyStrategy",
   "historyMaxMessages",
+  "windowX",
+  "windowY",
+  "windowWidth",
+  "windowHeight",
 ] as const;
 
 function clamp(n: number, min: number, max: number): number {
@@ -77,6 +111,20 @@ function envOptOut(env: NodeJS.ProcessEnv, key: string, fallback: boolean): bool
   return !/^(0|off|false|no)$/i.test(raw);
 }
 
+function envGroupReplyMode(env: NodeJS.ProcessEnv): GroupReplyMode {
+  const raw = String(env.DAFEIYU_WECHAT_GROUP_REPLY_MODE ?? "").trim().toLowerCase();
+  return (GROUP_REPLY_MODES as readonly string[]).includes(raw)
+    ? (raw as GroupReplyMode)
+    : DEFAULT_GROUP_REPLY_MODE;
+}
+
+function envGroupReplyStrategy(env: NodeJS.ProcessEnv): GroupReplyStrategy {
+  const raw = String(env.DAFEIYU_WECHAT_GROUP_REPLY_STRATEGY ?? "").trim().toLowerCase();
+  return (GROUP_REPLY_STRATEGIES as readonly string[]).includes(raw)
+    ? (raw as GroupReplyStrategy)
+    : DEFAULT_GROUP_REPLY_STRATEGY;
+}
+
 function toStrings(value: unknown, limit: number): string[] {
   const list = Array.isArray(value) ? value : String(value ?? "").split(/[,;\s]+/);
   const out = list
@@ -95,6 +143,7 @@ function cloneConfig(config: WeChatConfig): WeChatConfig {
     ...config,
     groups: [...config.groups],
     groupTriggers: [...config.groupTriggers],
+    selfNicknames: [...(config.selfNicknames ?? [])],
   };
 }
 
@@ -108,16 +157,31 @@ export function envConfig(env: NodeJS.ProcessEnv = process.env): WeChatConfig {
     groupTriggers: toStrings(env.DAFEIYU_WECHAT_GROUP_TRIGGERS, 10).length
       ? toStrings(env.DAFEIYU_WECHAT_GROUP_TRIGGERS, 10)
       : [...DEFAULT_GROUP_TRIGGERS],
+    selfNicknames: toStrings(env.DAFEIYU_WECHAT_SELF_NICKNAMES, 20),
     groupReplyWindowMs: clamp(
       envInt(env, "DAFEIYU_WECHAT_GROUP_RATE_WINDOW_MS", 60_000),
       1_000,
       GROUP_REPLY_WINDOW_LIMIT,
     ),
     groupReplyMax: clamp(envInt(env, "DAFEIYU_WECHAT_GROUP_RATE_MAX", 2), 1, GROUP_REPLY_MAX_LIMIT),
+    groupReplyMode: envGroupReplyMode(env),
+    groupReplyStrategy: envGroupReplyStrategy(env),
     historyMaxMessages: clamp(
       envInt(env, "DAFEIYU_WECHAT_HISTORY", DEFAULT_HISTORY_MAX),
       1,
       HISTORY_MAX_LIMIT,
+    ),
+    windowX: clamp(envInt(env, "DAFEIYU_WECHAT_WINDOW_X", DEFAULT_WINDOW_X), WINDOW_POS_MIN, WINDOW_POS_MAX),
+    windowY: clamp(envInt(env, "DAFEIYU_WECHAT_WINDOW_Y", DEFAULT_WINDOW_Y), WINDOW_POS_MIN, WINDOW_POS_MAX),
+    windowWidth: clamp(
+      envInt(env, "DAFEIYU_WECHAT_WINDOW_W", DEFAULT_WINDOW_WIDTH),
+      WINDOW_SIZE_MIN,
+      WINDOW_SIZE_MAX,
+    ),
+    windowHeight: clamp(
+      envInt(env, "DAFEIYU_WECHAT_WINDOW_H", DEFAULT_WINDOW_HEIGHT),
+      WINDOW_SIZE_MIN,
+      WINDOW_SIZE_MAX,
     ),
     sidecarPort: envInt(env, "DAFEIYU_WECHAT_SIDECAR_PORT", DEFAULT_SIDECAR_PORT),
     controlPort: envInt(env, "DAFEIYU_WECHAT_CONTROL_PORT", DEFAULT_CONTROL_PORT),
@@ -138,14 +202,29 @@ export function parseConfig(raw: unknown, fallback: WeChatConfig): WeChatConfig 
     const triggers = toStrings(o.groupTriggers, 10);
     out.groupTriggers = triggers.length ? triggers : [...DEFAULT_GROUP_TRIGGERS];
   }
+  if (o.selfNicknames !== undefined) out.selfNicknames = toStrings(o.selfNicknames, 20);
   if (Number.isInteger(o.groupReplyWindowMs)) {
     out.groupReplyWindowMs = clamp(o.groupReplyWindowMs as number, 1_000, GROUP_REPLY_WINDOW_LIMIT);
   }
   if (Number.isInteger(o.groupReplyMax)) {
     out.groupReplyMax = clamp(o.groupReplyMax as number, 1, GROUP_REPLY_MAX_LIMIT);
   }
+  if (typeof o.groupReplyMode === "string" && (GROUP_REPLY_MODES as readonly string[]).includes(o.groupReplyMode)) {
+    out.groupReplyMode = o.groupReplyMode as GroupReplyMode;
+  }
+  if (typeof o.groupReplyStrategy === "string" && (GROUP_REPLY_STRATEGIES as readonly string[]).includes(o.groupReplyStrategy)) {
+    out.groupReplyStrategy = o.groupReplyStrategy as GroupReplyStrategy;
+  }
   if (Number.isInteger(o.historyMaxMessages)) {
     out.historyMaxMessages = clamp(o.historyMaxMessages as number, 1, HISTORY_MAX_LIMIT);
+  }
+  if (Number.isInteger(o.windowX)) out.windowX = clamp(o.windowX as number, WINDOW_POS_MIN, WINDOW_POS_MAX);
+  if (Number.isInteger(o.windowY)) out.windowY = clamp(o.windowY as number, WINDOW_POS_MIN, WINDOW_POS_MAX);
+  if (Number.isInteger(o.windowWidth)) {
+    out.windowWidth = clamp(o.windowWidth as number, WINDOW_SIZE_MIN, WINDOW_SIZE_MAX);
+  }
+  if (Number.isInteger(o.windowHeight)) {
+    out.windowHeight = clamp(o.windowHeight as number, WINDOW_SIZE_MIN, WINDOW_SIZE_MAX);
   }
   return out;
 }

@@ -1,19 +1,33 @@
-/** 总览：一句话回答「现在一切正常吗？」——面板 / QQ / B站 三在线指示 + 审计链 + 日报本轮结果。 */
+/** 总览：一句话回答「现在一切正常吗？」——面板 / QQ / 微信 / B站 四在线指示 + 审计链 + 日报本轮结果。 */
 import { api } from "../api";
 import { Badge, Btn, Card, Notice, Stat, type Tone } from "../components/ui";
 import { fmtDuration, fmtTime } from "../lib/format";
 import { usePoll } from "../lib/hooks";
-import type { BiliStatusData, HealthResponse, QQStateData, Upstream } from "../types";
+import type { BiliStatusData, HealthResponse, QQStateData, Upstream, WeChatStateData } from "../types";
 
-export function OverviewView({ onOpenDuty, onOpenAccount }: { onOpenDuty: () => void; onOpenAccount: () => void }) {
+export function OverviewView({
+  onOpenDuty,
+  onOpenQq,
+  onOpenWechat,
+  onOpenLogin,
+}: {
+  onOpenDuty: () => void;
+  onOpenQq: () => void;
+  onOpenWechat: () => void;
+  onOpenLogin: () => void;
+}) {
   const health = usePoll(() => api<HealthResponse>("GET", "/api/health"), 15_000);
   const qq = usePoll(() => api<Upstream<QQStateData>>("GET", "/api/qq/state"), 12_000);
+  const wechat = usePoll(() => api<Upstream<WeChatStateData>>("GET", "/api/wechat/state"), 12_000);
   const bili = usePoll(() => api<Upstream<BiliStatusData>>("GET", "/api/bili/status"), 15_000);
 
   const audit = health.data?.audit;
   const qqUpstream = qq.data;
   const qqData = qqUpstream?.data;
   const qqConfigured = qqUpstream?.configured !== false;
+  const wechatUpstream = wechat.data;
+  const wechatData = wechatUpstream?.data;
+  const wechatConfigured = wechatUpstream?.configured !== false;
   const biliUpstream = bili.data;
   const biliData = biliUpstream?.data;
 
@@ -23,9 +37,12 @@ export function OverviewView({ onOpenDuty, onOpenAccount }: { onOpenDuty: () => 
   if (health.error) problems.push("面板自检失败");
   if (audit && !audit.ok) problems.push(`审计链断于 #${audit.brokenAtSeq}`);
   if (qqUpstream && qqConfigured && !qqUpstream.ok) problems.push("QQ 控制口连不上");
+  if (wechatUpstream && wechatConfigured && !wechatUpstream.ok) problems.push("微信控制口连不上");
   if (biliUpstream && !biliUpstream.ok) warnings.push("B 站插件无响应");
   if (qqUpstream && !qqConfigured) warnings.push("QQ 控制口未配置");
+  if (wechatUpstream && !wechatConfigured) warnings.push("微信控制口未配置");
   if (qqUpstream?.ok && qqData && !qqData.online) warnings.push("QQ 离线");
+  if (wechatUpstream?.ok && wechatData && !wechatData.online) warnings.push("微信离线");
   if (biliUpstream?.ok && biliData && biliData.loggedIn === false) warnings.push("B 站未登录");
   if (biliUpstream?.ok && biliData && biliData.ranToday === false) warnings.push("今天日报还没跑");
 
@@ -33,20 +50,20 @@ export function OverviewView({ onOpenDuty, onOpenAccount }: { onOpenDuty: () => 
     ? { tone: "danger", text: `有 ${problems.length} 项需要处理：${problems.join("、")}` }
     : warnings.length
       ? { tone: "warn", text: `整体可用，但有 ${warnings.length} 项需留意：${warnings.join("、")}` }
-      : { tone: "ok", text: "现在一切正常：面板、QQ、B 站都在线，审计链完好。" };
+      : { tone: "ok", text: "现在一切正常：面板、QQ、微信、B 站都在线，审计链完好。" };
 
   return (
     <div className="stack">
       <Notice tone={verdict.tone} title={verdict.text}>
-        <span className="muted small">更新于 {fmtTime(health.at || qq.at || bili.at)}</span>
+        <span className="muted small">更新于 {fmtTime(health.at || qq.at || wechat.at || bili.at)}</span>
       </Notice>
 
       {!upstreamHealthy(qqUpstream) && (
         <Notice tone="danger" title="QQ 控制口连不上">
           {qqUpstream?.reachable ? `上游返回 ${qqUpstream.upstreamStatus ?? "-"}` : qqUpstream?.error ?? "连接失败"}
           。
-          <Btn className="btn-sm" onClick={onOpenAccount}>
-            去账号页看证据与重登
+          <Btn className="btn-sm" onClick={onOpenQq}>
+            去 QQ 页看证据与重登
           </Btn>
         </Notice>
       )}
@@ -59,8 +76,30 @@ export function OverviewView({ onOpenDuty, onOpenAccount }: { onOpenDuty: () => 
       {qqUpstream?.ok && qqData && !qqData.online && (
         <Notice tone="warn" title="QQ 当前离线">
           已离线 {fmtDuration(qqData.offlineMs)}（最后在线 {fmtTime(qqData.lastOnlineAt)}）。
-          <Btn className="btn-sm" onClick={onOpenAccount}>
+          <Btn className="btn-sm" onClick={onOpenLogin}>
             一键重登
+          </Btn>
+        </Notice>
+      )}
+      {wechatUpstream && !wechatConfigured && (
+        <Notice tone="warn" title="微信控制口未配置">
+          {wechatUpstream.error ?? "面板没有 DAFEIYU_WECHAT_CONTROL_TOKEN"}。在启动面板的环境里补上同名变量后重启面板，才能读取微信
+          状态。
+          <Btn className="btn-sm" onClick={onOpenWechat}>
+            去微信页
+          </Btn>
+        </Notice>
+      )}
+      {wechatUpstream?.ok && wechatData && !wechatData.online && (
+        <Notice tone="warn" title="微信当前离线">
+          已离线 {fmtDuration(wechatData.offlineMs)}（最后在线 {fmtTime(wechatData.lastOnlineAt)}）。
+          {wechatData.sidecarReachable
+            ? wechatData.clientAlive
+              ? "sidecar 可达、微信客户端也在，但探针已经超时。"
+              : `sidecar 可达，但微信客户端没在运行${wechatData.sidecarError ? `（${wechatData.sidecarError}）` : ""}。`
+            : "sidecar 探活失败（微信进程或 sidecar 没起来）。"}
+          <Btn className="btn-sm" onClick={onOpenLogin}>
+            去登录页重连
           </Btn>
         </Notice>
       )}
@@ -128,6 +167,54 @@ export function OverviewView({ onOpenDuty, onOpenAccount }: { onOpenDuty: () => 
         </Card>
 
         <Card
+          title="微信"
+          sub={wechat.at ? `更新于 ${fmtTime(wechat.at)}` : "读取中…"}
+          actions={
+            <Btn className="btn-sm" onClick={() => void wechat.refresh()} disabled={wechat.loading}>
+              刷新
+            </Btn>
+          }
+        >
+          {!wechatUpstream && <p className="muted">读取中…</p>}
+          {wechatUpstream && !wechatConfigured && <p className="muted">未配置 DAFEIYU_WECHAT_CONTROL_TOKEN</p>}
+          {wechatUpstream && wechatConfigured && !wechatUpstream.ok && (
+            <p className="muted">上游不可达：{wechatUpstream.error ?? `返回 ${wechatUpstream.upstreamStatus ?? "-"}`}</p>
+          )}
+          {wechatUpstream?.ok && wechatData && (
+            <div className="stat-row">
+              <Stat
+                label="连接状态"
+                value={wechatData.online ? "在线" : "离线"}
+                tone={wechatData.online ? "ok" : "warn"}
+              />
+              <Stat
+                label="sidecar"
+                value={wechatData.sidecarReachable ? "可达" : "探活失败"}
+                tone={wechatData.sidecarReachable ? "ok" : "warn"}
+              />
+              <Stat
+                label="客户端"
+                value={wechatData.clientAlive ? "在跑" : "没在跑"}
+                tone={wechatData.clientAlive ? "ok" : "warn"}
+              />
+              <Stat label="离线时长" value={fmtDuration(wechatData.offlineMs)} />
+              <Stat label="自己" value={wechatData.selfWxid ? `${wechatData.selfNick || "?"}（${wechatData.selfWxid}）` : "-"} />
+              <Stat label="主人" value={wechatData.ownerWxid ? `${wechatData.ownerAlias || "?"}（${wechatData.ownerWxid}）` : "-"} />
+              <Stat
+                label="监听线程"
+                value={wechatData.listenerRunning ? "运行中" : "已停"}
+                tone={wechatData.listenerRunning ? "ok" : "warn"}
+              />
+              <Stat label="自动回复" value={wechatData.agentEnabled ? "开" : "关"} />
+              <Stat label="受限回复" value={wechatData.guestAgentEnabled ? "开" : "关"} />
+              <Stat label="群白名单" value={wechatData.groupWhitelist.length} />
+              <Stat label="插件" value={wechatData.plugins.length ? wechatData.plugins.join(" / ") : "无"} />
+              <Stat label="人设来源" value={wechatData.personaSource || "-"} />
+            </div>
+          )}
+        </Card>
+
+        <Card
           title="B 站值班 · 日报本轮"
           sub={bili.at ? `更新于 ${fmtTime(bili.at)}` : "读取中…"}
           actions={
@@ -170,8 +257,14 @@ export function OverviewView({ onOpenDuty, onOpenAccount }: { onOpenDuty: () => 
         <Btn className="btn-sm" onClick={onOpenDuty}>
           去值守页
         </Btn>
-        <Btn className="btn-sm" onClick={onOpenAccount}>
-          去账号页
+        <Btn className="btn-sm" onClick={onOpenQq}>
+          去 QQ 页
+        </Btn>
+        <Btn className="btn-sm" onClick={onOpenWechat}>
+          去微信页
+        </Btn>
+        <Btn className="btn-sm" onClick={onOpenLogin}>
+          去登录页
         </Btn>
       </div>
     </div>

@@ -1,0 +1,17 @@
+[Unit]
+Description=DaFeiYu router (OpenAI-compatible model router)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dafeiyu
+WorkingDirectory=/opt/dafeiyu/packages/dafeiyu-router
+EnvironmentFile=/etc/dafeiyu/env
+ExecStart=/usr/bin/env npm start
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

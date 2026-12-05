@@ -24,6 +24,11 @@ export interface ChatMessage {
   content: string;
   /** 写入时间（毫秒）。 */
   at: number;
+  /**
+   * 补记标记：这条不是实时发生、而是后来补录的（如「漏回」后把用户当初的问题补进上下文）。
+   * 只做逐字历史，不据此触发摘要，避免把补记内容当成新事实。
+   */
+  backfilled?: boolean;
 }
 
 export interface PersistOptions {
@@ -111,7 +116,11 @@ export class ConversationStore {
             typeof m.content === "string" &&
             typeof m.at === "number"
           ) {
-            list.push({ role: m.role, content: m.content, at: m.at });
+            list.push(
+              m.backfilled === true
+                ? { role: m.role, content: m.content, at: m.at, backfilled: true }
+                : { role: m.role, content: m.content, at: m.at },
+            );
           }
         } catch {
           /* 跳过坏行 */
@@ -123,13 +132,20 @@ export class ConversationStore {
     }
   }
 
-  /** 追加一条消息；超出上限时丢掉最旧的（纯内存模式）。 */
-  append(key: string, role: ChatMessage["role"], content: string): void {
+  /** 追加一条消息；超出上限时丢掉最旧的（纯内存模式）。opts.at 用于补记真实发生时间。 */
+  append(
+    key: string,
+    role: ChatMessage["role"],
+    content: string,
+    opts: { at?: number; backfilled?: boolean } = {},
+  ): void {
     const text = String(content ?? "").trim();
     if (!text) return;
     this.ensureLoaded(key);
     const list = this.sessions.get(key) ?? [];
-    const message: ChatMessage = { role, content: text, at: this.now() };
+    const at = typeof opts.at === "number" && Number.isFinite(opts.at) ? opts.at : this.now();
+    const message: ChatMessage = { role, content: text, at };
+    if (opts.backfilled) message.backfilled = true;
     list.push(message);
     // 落盘模式下由 retention 决定裁剪，内存里保留整个保留窗口，供摘要使用。
     if (!this.persist) {
@@ -188,7 +204,11 @@ export class ConversationStore {
       return 0;
     }
     for (const name of names) {
+      // ⚠️ 只清**逐字**那一份。同一个目录里还住着 `.segments.jsonl`（摘要段）和
+      //    `.notebook.jsonl`（小本本）—— 2026-12-02 实测踩到：它们没有 `at` 字段，
+      //    被当成"全部超期"整文件删掉（小本本刚记下就没了）✗。
       if (!name.endsWith(".jsonl")) continue;
+      if (/\.(segments|notebook)\.jsonl$/.test(name)) continue;
       const file = join(this.persist.dir, name);
       const kept: string[] = [];
       let dropped = 0;

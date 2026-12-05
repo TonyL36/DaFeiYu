@@ -2,7 +2,7 @@
 
 - 日期：2026-11-30
 - 对应设计：[2026-11-30-dafeiyu-wechat-design.md](../specs/2026-11-30-dafeiyu-wechat-design.md)
-- 状态：**W0–W4 已实施，W1 私聊项实机验收通过（2026-11-30）；群聊实测按用户指令暂停；W5 文档已对齐。** 遗留：A3–A5 群聊真实群验收待用户指定测试群。下方验收门槛保持原样，逐条结果见设计报告 §12。
+- 状态：**W0–W7 已实施，W1 私聊项实机验收通过（2026-11-30）；群聊实测按用户指令暂停；W5 文档已对齐；W6 启动器与私聊表情包已完成；W7 面板接入已完成。** 遗留：A3–A5 群聊真实群验收待用户指定测试群；表情包真机发图未复测。下方验收门槛保持原样，逐条结果见设计报告 §12、§13、§14。
 - 交付状态以 [项目主清单](../../project-checklist.md) 为准。本文件描述执行顺序、产出物与验收门槛。
 - 参考实现：`https://github.com/Banan1cee/whale_girl`（AGPL-3.0-only，仅借鉴思路，不复制代码）。
 
@@ -35,10 +35,10 @@
 
 | 事实 | 证据来源 |
 | --- | --- |
-| 机器人登录号 `wxid_bot0001`（昵称 骆谨旸） | `WeChatDB().get_self_info()` 实跑 |
+| 机器人登录号 `wxid_bot0001`（昵称 谨旸） | `WeChatDB().get_self_info()` 实跑 |
 | 主人微信号 `abcd10001` → `wxid_owner0001`（备注「主」） | `WeChatDB().search_contact()` 实跑 |
 | 微信数据目录 `E:\xwechat_files\wxid_*` | `db.list_accounts()` 实跑 |
-| 群 ID 形如 `10891199287@chatroom`，群消息 `content` 带 `wxid_xxx:\n` 前缀 | `get_messages()` 实跑 |
+| 群 ID 形如 `12345678901@chatroom`，群消息 `content` 带 `wxid_xxx:\n` 前缀 | `get_messages()` 实跑 |
 | 发送链路已通：filehelper 收到「大肥鱼微信通道连通性测试 18:25」 | 实跑复核 |
 | 微信 4.x 主窗口 UIA 需热激活（写 1 字节 accessibility flag） | `wechatauto.accessibility` 源码 + 实跑 |
 | 发送需窗口宽布局，`verify=True` 时 DB 回读窗口默认 8s 过短 | `guia.py` + `param.py` + 实跑 |
@@ -185,6 +185,36 @@
 
 - 文档描述与实跑一致，不含未验证完成声明
 
+### W6 启动器对齐 + 私聊表情包（2026-11-30 增补，已完成）
+
+**产出**
+
+- `dafeiyu.ps1`：端口表加 8082/8083，`Get-WeChatToken` 统一令牌，start 扩到 7 步，check 扩到 8 个端口，install 文案说明微信随启动拉起
+- `packages/dafeiyu-wechat/src/nekowhale/` + `src/sticker.ts`：复用 QQ 的 nekowhale 表情库（共用 `data/nekowhale`）
+- sidecar `/send-image`（`data/` 目录白名单 + 后缀 + 8MB 上限）
+- `src/adapter.ts` 段式发送、`src/agent.ts` 私聊专属 `[sticker:…]` 提示、`src/cli.ts` 装配 `StickerService`
+
+**验收**
+
+- `tsc --noEmit` exit 0；`vitest run` 47 passed（含 4 条表情用例）；`py_compile` exit 0
+- 群聊表情包三重隔离，群聊验收 A3–A5 仍挂起
+
+### W7 控制面板接入（2026-11-30 增补，已完成）
+
+**产出**
+
+- `packages/dafeiyu-panel/src/loopback.ts`：`LoopbackTarget` 增加 `wechat` → `127.0.0.1:8083`
+- 新建 `src/routes/wechat.ts`：`GET /api/wechat/state`、`GET|POST /api/wechat/config`、`POST /api/wechat/send-owner`；八字段白名单 + before/after 审计 + 收件人由 `/internal/state` 推导
+- `src/server.ts`：注册四条路由，两条写路由进 `SUDO_ROUTES`
+- 前端：`web/src/types.ts` 三个微信类型；`OverviewView` 微信卡 + verdict + 两条 Notice；`AccountView` 「微信通道配置」卡（before 展示 + 二次确认 + 二次密码）
+- 测试：`test/loopback.test.ts` 改五个目标；新增 `test/wechat.test.ts`（10 条：未配置不发请求、白名单/范围、groups 空数组、triggers 非空、占位主人不发送、五道闸）
+
+**验收**
+
+- 面板根目录与 `web/` 的 `tsc --noEmit` 均 exit 0；`vitest run` 184 passed
+- 缺 `DAFEIYU_WECHAT_CONTROL_TOKEN` 时如实回 `configured:false`，不伪造在线、不发上游
+- 群聊相关能力在面板上仍保持关闭（白名单一栏提示留空），A3–A5 继续挂起
+
 ## 4. 风险最小化动作（与设计报告对应）
 
 | 动作 | 落地位置 |
@@ -203,6 +233,6 @@
 - 朋友圈、视频号、公众号消息处理
 - 语音/视频通话消息转写
 - 多开微信 / 多账号并行
-- 面板前端页面（接口预留，页面另行排期）
+- 面板上的群聊管理页 / 插件开关页（总览卡与账号页配置卡已在 W7 接入）
 - 自动拉群、自动加好友
 - 任何形式的 Hook / DLL 注入 / 协议模拟

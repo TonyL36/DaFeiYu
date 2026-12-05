@@ -44,8 +44,14 @@ export const DEFAULT_SETTINGS: StyleSettings = {
 
 const STYLE_FIELDS = ["preset", "tsundere", "kindness", "chattiness", "emoji", "note"] as const;
 
-/** 画像键白名单：user:<id> / group:<id> / group:<id>:user:<id> */
-const PROFILE_KEY = /^(?:user|group):\d{1,20}(?::user:\d{1,20})?$/;
+/**
+ * 画像键白名单：
+ *   QQ    user:<id> / group:<id> / group:<id>:user:<id>（id 为纯数字）
+ *   微信  wechat:user:<wxid> / wechat:group:<群 id>
+ * 两个通道共用同一份 `profiles.json`，各自按自己的键取用，互不干扰。
+ */
+const PROFILE_KEY =
+  /^(?:(?:user|group):\d{1,20}(?::user:\d{1,20})?|wechat:(?:user|group):[A-Za-z0-9_@.\-]{1,64})$/;
 
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
@@ -108,7 +114,7 @@ export function applyStylePatch(base: StyleSettings, patch: StylePatch): StyleSe
 /** 归一化并校验一个画像键，非法即 400。 */
 export function normalizeProfileKey(key: unknown): string {
   if (typeof key !== "string" || !PROFILE_KEY.test(key)) {
-    throw new HttpError(400, `画像键不合法：${String(key)}（只允许 user:<id> / group:<id> / group:<id>:user:<id>）`);
+    throw new HttpError(400, `画像键不合法：${String(key)}（QQ 用 user:<id> / group:<id> / group:<id>:user:<id>；微信用 wechat:user:<wxid> / wechat:group:<群 id>）`);
   }
   return key;
 }

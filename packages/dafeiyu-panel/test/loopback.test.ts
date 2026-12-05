@@ -3,12 +3,13 @@ import { LOOPBACK_BASE, loopbackFetch } from "../src/loopback.js";
 import { isSensitive, MAX_LINE_CHARS, REDACTED, redact, redactDeep, redactLine } from "../src/redact.js";
 
 describe("回环出站白名单", () => {
-  it("只声明 dsh / qq / napcat / router 四个目标", () => {
-    expect(Object.keys(LOOPBACK_BASE).sort()).toEqual(["dsh", "napcat", "qq", "router"]);
+  it("只声明 dsh / qq / napcat / router / wechat 五个目标", () => {
+    expect(Object.keys(LOOPBACK_BASE).sort()).toEqual(["dsh", "napcat", "qq", "router", "wechat"]);
     expect(LOOPBACK_BASE.dsh).toBe("http://127.0.0.1:3080");
     expect(LOOPBACK_BASE.qq).toBe("http://127.0.0.1:8081");
     expect(LOOPBACK_BASE.napcat).toBe("http://127.0.0.1:6099");
     expect(LOOPBACK_BASE.router).toBe("http://127.0.0.1:8787");
+    expect(LOOPBACK_BASE.wechat).toBe("http://127.0.0.1:8083");
   });
 
   it("非白名单目标 → 抛错（不接受外部 URL）", async () => {

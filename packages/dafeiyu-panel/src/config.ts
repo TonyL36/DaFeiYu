@@ -26,6 +26,8 @@ export interface PanelConfig {
   dataDir: string;
   settingsFile: string;
   profilesFile: string;
+  /** 私聊关系画像（面板「对话」页可调；只作本地记忆/画像，不进入对话）。 */
+  relationsFile?: string;
   auditFile: string;
   /** 登录密码凭据文件；省略时由 dataDir 派生（测试里的字面量 config 可省）。 */
   credentialsFile?: string;
@@ -76,6 +78,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PanelConfig {
     dataDir,
     settingsFile: resolve(dataDir, "settings.json"),
     profilesFile: resolve(dataDir, "profiles.json"),
+    relationsFile: resolve(dataDir, "relations.json"),
     auditFile: resolve(dataDir, "audit.jsonl"),
     credentialsFile: resolve(dataDir, "credentials.json"),
     webDir: env.DAFEIYU_PANEL_WEB_DIR

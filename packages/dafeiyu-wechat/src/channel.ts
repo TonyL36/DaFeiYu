@@ -50,6 +50,8 @@ export interface InboundMessage {
   rawType: string;
   /** 仅群聊有意义：是否 @ 到机器人。 */
   mentionsSelf: boolean;
+  /** 仅群聊有意义：是否引用了机器人最近的发言（@/引用都会触发自行打分）。 */
+  quotesSelf?: boolean;
   /** 毫秒时间戳。 */
   receivedAt: number;
 }
@@ -60,6 +62,10 @@ export interface OutboundTarget {
   id: string;
   /** 群聊可指定需要 @ 的昵称列表（微信按昵称匹配，QQ 按 QQ 号）。 */
   at?: string[];
+  /** 群聊引用回复：要引用的原消息可见文本（用于 OCR 唯一定位）。 */
+  quote?: string;
+  /** 群聊引用回复兜底：按作者昵称（气泡头）定位，OCR 认不出姓名时再用。 */
+  quoteNickname?: string;
 }
 
 export interface SendResult {
@@ -81,6 +87,7 @@ export function isValidTarget(target: OutboundTarget): boolean {
   if (!target.id.trim()) return false;
   if (target.scene !== "private" && target.scene !== "group") return false;
   if (target.at !== undefined && !Array.isArray(target.at)) return false;
+  if (target.quote !== undefined && typeof target.quote !== "string") return false;
   return true;
 }
 

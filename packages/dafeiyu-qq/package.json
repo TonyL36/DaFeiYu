@@ -8,6 +8,8 @@
     "test:watch": "vitest",
     "start": "tsx src/cli.ts",
     "dev": "tsx watch src/cli.ts",
+    "send": "tsx src/send-cli.ts",
+    "notebook": "tsx src/notebook-cli.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

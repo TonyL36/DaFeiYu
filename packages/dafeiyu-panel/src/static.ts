@@ -83,7 +83,8 @@ export async function serveStatic(
     if (!type) throw new HttpError(404, `不托管该类型的静态资源：${ext}`);
     target = resolve(webDir, rel);
     if (!inside(webDir, target)) throw new HttpError(404, "静态资源路径越界");
-    cacheControl = "public, max-age=3600";
+    // 本地面板：宁可每次重新拉取，也不要在浏览器里留半天的旧 bundle。
+    cacheControl = "no-store";
   }
 
   const body = await readFileOrNull(target);

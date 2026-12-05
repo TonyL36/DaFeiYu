@@ -104,6 +104,36 @@ export function digestDir(config: PanelConfig): string {
   return resolve(config.repoRoot, ".dsh", "bili-duty", "digest");
 }
 
+/** B站自己的小本本（只属于 B站，和 QQ/微信 的 notebook 完全隔离）。 */
+export function biliNotebookFile(config: PanelConfig): string {
+  return resolve(config.repoRoot, ".dsh", "bili-duty", "notebook.md");
+}
+
+/** 只读返回 B站小本本原文；文件不存在不是错误，是「还没记过」。 */
+export function biliNotebookRoute(config: PanelConfig): Handler {
+  return async (_req, res) => {
+    const at = new Date().toISOString();
+    try {
+      const text = await readFile(biliNotebookFile(config), "utf8");
+      sendJson(res, 200, { ok: true, at, path: biliNotebookFile(config), exists: true, text });
+    } catch (error) {
+      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+      if (!missing) {
+        sendJson(res, 200, {
+          ok: false,
+          at,
+          path: biliNotebookFile(config),
+          exists: false,
+          error: `读 B站小本本失败：${error instanceof Error ? error.message : String(error)}`,
+          text: "",
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, at, path: biliNotebookFile(config), exists: false, text: "" });
+    }
+  };
+}
+
 /**
  * 它刷过的视频：读插件归档（默认当月，`month=YYYY-MM` 可指定；只认 `limit` / `offset`）。
  * 归档不存在不是错误，是「这个月还没跑过」——如实上报，前端按状态渲染。

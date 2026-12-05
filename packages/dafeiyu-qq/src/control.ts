@@ -7,6 +7,9 @@
  *   GET  /internal/state         在线状态 / 人设来源 / Agent 开关
  *   POST /internal/probe         探针快照（掉线诊断用，无副作用）
  *   POST /internal/send-private  仅允许发给主人自己
+ *   POST /internal/send         主动发消息 / 漏回补发（收件人白名单由调用方判定）
+ *   GET  /internal/missed       疑似漏回清单（只读，来自 NapCat 日志与逐字记忆的差集）
+ *   POST /internal/answer-missed 限量补答（单次 ≤5、同一人 1 小时 ≤1、间隔 20s）
  *   GET  /internal/config        读运行时配置（主人 QQ / 群白名单 / 推送对象）
  *   POST /internal/config        合并写入并即时生效（不重启进程）
  *   POST /internal/reload        从磁盘重读配置并即时生效
@@ -30,7 +33,19 @@ export interface ControlServerOptions {
   config?: ConfigStore;
   /** 配置变更后的副作用（如日报推送桥开关、日志）。每次应用后调用一次。 */
   applyConfig?: (config: QqConfig) => void;
+  /** 主动发消息 / 补发：由调用方校验+执行，控制口只负责路由与鉴权。 */
+  send?: (body: Record<string, unknown>) => Promise<ControlReply> | ControlReply;
+  /** 疑似漏回清单（只读）。 */
+  missed?: (hours: number) => Promise<ControlReply> | ControlReply;
+  /** 限量补答。 */
+  answerMissed?: (limit: number) => Promise<ControlReply> | ControlReply;
   log?: (message: string) => void;
+}
+
+/** 路由处理结果：状态码 + 原样回传的 JSON。 */
+export interface ControlReply {
+  status: number;
+  payload: unknown;
 }
 
 interface StartResult {
@@ -66,6 +81,13 @@ function pathnameOf(req: IncomingMessage): string {
   const raw = req.url ?? "/";
   const query = raw.indexOf("?");
   return query === -1 ? raw : raw.slice(0, query);
+}
+
+/** 查询参数（目前只有 /internal/missed 用 hours）。 */
+function queryOf(req: IncomingMessage): URLSearchParams {
+  const raw = req.url ?? "/";
+  const at = raw.indexOf("?");
+  return new URLSearchParams(at === -1 ? "" : raw.slice(at + 1));
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -181,6 +203,34 @@ export function startControlServer(options: ControlServerOptions): StartResult |
         if (to !== adapter.ownerQQ) throw new ControlError(403, "只允许给主人本人发私聊");
         const delivered = adapter.sendPrivate(to, text);
         sendJson(res, 200, { ok: delivered, delivered, to });
+        return;
+      }
+
+      case "POST /internal/send": {
+        if (!options.send) throw new ControlError(501, "本进程未启用主动发送");
+        const reply = await options.send(await readJsonBody(req));
+        sendJson(res, reply.status, reply.payload);
+        return;
+      }
+
+      case "GET /internal/missed": {
+        if (!options.missed) throw new ControlError(501, "本进程未启用漏回检测");
+        const raw = Number(queryOf(req).get("hours") ?? "");
+        const hours = Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), 72) : 12;
+        const reply = await options.missed(hours);
+        sendJson(res, reply.status, reply.payload);
+        return;
+      }
+
+      case "POST /internal/answer-missed": {
+        if (!options.answerMissed) throw new ControlError(501, "本进程未启用漏回补答");
+        const body = await readJsonBody(req);
+        const raw = body.limit === undefined ? 2 : Number(body.limit);
+        if (!Number.isInteger(raw) || raw < 1 || raw > 5) {
+          throw new ControlError(400, "limit 必须是 1–5 的整数");
+        }
+        const reply = await options.answerMissed(raw);
+        sendJson(res, reply.status, reply.payload);
         return;
       }
 

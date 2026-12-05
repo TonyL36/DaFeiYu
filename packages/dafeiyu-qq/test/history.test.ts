@@ -111,6 +111,18 @@ describe("ConversationStore 落盘", () => {
     const store = new ConversationStore({ persist: { dir } });
     expect(store.get("k").map((m) => m.content)).toEqual(["好行"]);
   });
+
+  it("prune 不碰小本本 / 摘要段的 jsonl（它们没有 at 字段，别被当超期删掉）", () => {
+    const book = join(dir, `${encodeKey("k")}.notebook.jsonl`);
+    const segs = join(dir, `${encodeKey("k")}.segments.jsonl`);
+    writeFileSync(book, `${JSON.stringify({ id: "f1", date: "2026-12-02", text: "事", quote: "", status: "open" })}\n`, "utf-8");
+    writeFileSync(segs, `${JSON.stringify({ at: 1, fromAt: 1, toAt: 1, text: "段" })}\n`, "utf-8");
+
+    const store = new ConversationStore({ persist: { dir } });
+    expect(store.prune()).toBe(0);
+    expect(existsSync(book)).toBe(true);
+    expect(existsSync(segs)).toBe(true);
+  });
 });
 
 describe("encodeKey", () => {

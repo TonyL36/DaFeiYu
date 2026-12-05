@@ -4,14 +4,14 @@
 # 路由类别（category）：
 #   chat    — 简单闲聊 → 智谱 glm-4.7-flash（免费）
 #   vision  — 含图片   → 智谱 glm-4.6v-flash（免费）
-#   coding  — 编码任务 → 千问网关 deepseek-v4.1-flash-1017（付费）
-#   complex — 复杂/长文 → 千问网关 qwen4-max（付费）
+#   coding  — 编码任务 → yuyu 网关 deepseek-v4.1-flash-1017
+#   complex — 复杂/长文 → yuyu 网关 deepseek-v4.1-flash（429/5xx 时降级到 DeepSeek 官方 deepseek-chat）
 #
 # 降级链：上游 429/5xx 时自动尝试同 category 下一个，再试同 tier。
 
 tiers:
   L1: { providers: [zhipu-chat, zhipu-vision] }
-  L2: { providers: [qwen-coding, qwen-complex, qwen-fallback] }
+  L2: { providers: [yuyu-coding, yuyu-complex, deepseek-fallback] }
 
 providers:
 
@@ -33,29 +33,29 @@ providers:
     category: vision
     priority: 1
 
-  qwen-coding:
-    name: qwen-coding
-    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
-    api_key_env: QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY
-    model: "deepseek-v4.1-flash-1017"  # 千问网关里的 DeepSeek，编码最强
+  yuyu-coding:
+    name: yuyu-coding
+    base_url: "https://www.anzhiyu.com/v1"
+    api_key_env: YUYU_API_KEY
+    model: "deepseek-v4.1-flash-1017"  # yuyu 网关里的 DeepSeek，编码最强
     tier: L2
     category: coding
     priority: 1
 
-  qwen-complex:
-    name: qwen-complex
-    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
-    api_key_env: QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY
-    model: "qwen4-max"               # 通用复杂任务
+  yuyu-complex:
+    name: yuyu-complex
+    base_url: "https://www.anzhiyu.com/v1"
+    api_key_env: YUYU_API_KEY
+    model: "deepseek-v4.1-flash"        # 通用复杂任务
     tier: L2
     category: complex
     priority: 1
 
-  qwen-fallback:
-    name: qwen-fallback
-    base_url: "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
-    api_key_env: QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY
-    model: "glm-5.3"                 # L2 降级备选（L1 免费层 429 时兜底）
+  deepseek-fallback:
+    name: deepseek-fallback
+    base_url: "https://api.deepseek.com/v1"
+    api_key_env: DEEPSEEK_API_KEY
+    model: "deepseek-chat"              # DeepSeek 官方兜底（yuyu 429/5xx 时降级）
     tier: L2
     category: complex
     priority: 10

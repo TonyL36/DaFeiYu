@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 import type { ChatMessage } from "./history";
 import { encodeKey } from "./history";
+import { NotebookStore } from "./notebook";
 
 export interface MemorySegment {
   /** 生成时间（毫秒）。 */
@@ -42,6 +43,11 @@ export interface MemoryStoreOptions {
   /** 可注入时钟，便于测试。 */
   now?: () => number;
   log?: (message: string) => void;
+  /**
+   * 第二层记忆（小本本：事）。不给就按 dir + summarize 自动建一份；
+   * 传 `false` 可以关掉（测试里只测摘要链时用）。
+   */
+  notebook?: NotebookStore | false;
 }
 
 interface IndexEntry {
@@ -106,6 +112,8 @@ export class MemoryStore {
   private readonly l2AfterSegments: number;
   private readonly now: () => number;
   private readonly log: (message: string) => void;
+  /** 第二层记忆：「事」的小本本（不随摘要压缩）。 */
+  private readonly notebook?: NotebookStore;
   /** 同一会话的压缩串行化，避免两次触发互相覆盖。 */
   private readonly inFlight = new Set<string>();
 
@@ -116,6 +124,18 @@ export class MemoryStore {
     this.l2AfterSegments = Math.max(1, options.l2AfterSegments ?? DEFAULT_L2_AFTER);
     this.now = options.now ?? (() => Date.now());
     this.log = options.log ?? ((message: string) => console.log(message));
+    if (options.notebook === false) {
+      this.notebook = undefined;
+    } else if (options.notebook) {
+      this.notebook = options.notebook;
+    } else {
+      this.notebook = new NotebookStore({
+        dir: options.dir,
+        summarize: options.summarize,
+        now: this.now,
+        log: this.log,
+      });
+    }
   }
 
   private segmentsFile(key: string): string {
@@ -170,9 +190,11 @@ export class MemoryStore {
     }
   }
 
-  /** 注入用的长期记忆文本（L2 + 未折叠 L1）；没有则返回空串。 */
+  /** 注入用的长期记忆文本（小本本 + L2 + 未折叠 L1）；没有则返回空串。 */
   text(key: string): string {
     const parts: string[] = [];
+    const book = this.notebook?.text(key) ?? "";
+    if (book) parts.push(book);
     const l2 = this.summary(key);
     if (l2) parts.push(`【长期摘要】\n${l2}`);
     const segs = this.segments(key);
@@ -182,14 +204,26 @@ export class MemoryStore {
 
   /** 是否有任何长期记忆（面板/状态展示用）。 */
   has(key: string): boolean {
-    return this.summary(key) !== "" || this.segments(key).length > 0;
+    return (
+      this.summary(key) !== "" || this.segments(key).length > 0 || Boolean(this.notebook?.has(key))
+    );
   }
 
   /**
    * 按需生成摘要。无新增 / 未达阈值 / 失败时直接返回，不抛错。
    * 返回本次是否新写了摘要。
+   *
+   * 顺带（第二层）：每回被调用都先看一眼「事」——说到约定类的话就立刻抽一次小本本
+   * （关键词闸 + 10 分钟去抖在 NotebookStore 里；不命中的话这里几乎零开销）。
    */
   async maybeSummarize(key: string, messages: ChatMessage[]): Promise<boolean> {
+    if (this.notebook) {
+      try {
+        await this.notebook.maybeExtract(key, messages);
+      } catch {
+        /* 小本本失败不影响摘要链 */
+      }
+    }
     if (!this.summarize || this.inFlight.has(key)) return false;
 
     const pending = messages.filter((m) => m.at > this.indexOf(key).lastFoldedAt);
@@ -230,6 +264,7 @@ export class MemoryStore {
     this.writeText(this.summaryFile(key), "");
     this.writeText(this.segmentsFile(key), "");
     this.writeIndex(key, { lastFoldedAt: 0, updatedAt: this.now() });
+    this.notebook?.reset(key);
   }
 
   private async run(prompt: string): Promise<string | null> {

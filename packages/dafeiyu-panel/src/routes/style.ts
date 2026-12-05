@@ -29,8 +29,12 @@ import {
 } from "../store/settings.js";
 import type { Handler } from "./upstream.js";
 
-/** `/api/style/target/{user|group}/{数字}`；群内单人另带 `?user=<uid>`。 */
-export const STYLE_TARGET_PATTERN = /^\/api\/style\/target\/(user|group)\/(\d{1,20})$/;
+/**
+ * `/api/style/target/{user|group}/{id}`；群内单人另带 `?user=<uid>`。
+ * id 放宽到可含 `@`/`.`/`-`/`_`，以便承载微信 wxid / 群 id（`xxx@chatroom`）；
+ * 微信目标须带 `?channel=wechat`，缺省（含纯数字）一律按 QQ 解释。
+ */
+export const STYLE_TARGET_PATTERN = /^\/api\/style\/target\/(user|group)\/([A-Za-z0-9_@.\-]{1,64})$/;
 
 const SLIDERS = ["tsundere", "kindness", "chattiness", "emoji"] as const;
 
@@ -68,9 +72,19 @@ export function targetKeyFromUrl(rawUrl: string): string {
   const match = STYLE_TARGET_PATTERN.exec(pathname);
   if (!match) throw new HttpError(404, `没有这个接口：${pathname}`);
   const [, kind, id] = match;
+  const query = new URLSearchParams(queryIndex === -1 ? "" : raw.slice(queryIndex + 1));
+
+  // 微信目标：键加 `wechat:` 前缀，与 QQ 的纯数字键在同一份 profiles.json 里并存。
+  if (query.get("channel") === "wechat") {
+    if (kind === "group" && query.get("user") !== null) {
+      throw new HttpError(400, "微信暂不支持「群内单人」覆盖，只支持按群 / 按人");
+    }
+    return normalizeProfileKey(`wechat:${kind}:${id}`);
+  }
+
   if (kind === "user") return normalizeProfileKey(`user:${id}`);
 
-  const user = new URLSearchParams(queryIndex === -1 ? "" : raw.slice(queryIndex + 1)).get("user");
+  const user = query.get("user");
   if (user === null) return normalizeProfileKey(`group:${id}`);
   if (!/^\d{1,20}$/.test(user)) throw new HttpError(400, `user 必须是 QQ 号：${user}`);
   return normalizeProfileKey(`group:${id}:user:${user}`);

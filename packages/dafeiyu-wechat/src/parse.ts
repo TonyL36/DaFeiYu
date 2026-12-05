@@ -51,6 +51,11 @@ export function isRedPacketType(type: string): boolean {
   return /红包|转账/.test(String(type ?? ""));
 }
 
+/** 图片消息（库里是中文标签 `图片`；`动画表情` 不算，走原逻辑）。 */
+export function isImageType(type: string): boolean {
+  return /图片/.test(String(type ?? ""));
+}
+
 /** 会话 username 是否群聊。 */
 export function isGroupSession(username: string): boolean {
   return String(username ?? "").endsWith("@chatroom");

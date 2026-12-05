@@ -14,6 +14,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { DEFAULT_OWNER_TIMEOUT_MS, clampTimeoutMs } from "./agent";
 
 export interface QqConfig {
   /** 主人的 QQ 号（可用完整工具集）。 */
@@ -28,6 +29,17 @@ export interface QqConfig {
   historyMaxMessages: number;
   /** 逐字对话落盘保留天数，超期清理；摘要是长期记忆，不受此限。 */
   retentionDays: number;
+  /**
+   * 主人每轮原生 Agent 的上限（毫秒），超时进程会被结束并**主动私聊告知**。
+   * 非主人不受它影响，固定用 agent.ts 的 DEFAULT_GUEST_TIMEOUT_MS（2 分钟）。
+   */
+  agentTimeoutMs: number;
+  /**
+   * 允许「主动发消息」（面板发消息 / 控制口补发）的额外 QQ 号。
+   * 主人始终允许；这里填的是主人之外可以发的对象。空数组 = 只能发给主人。
+   * 仅限私聊，且必须是有会话往来或主人显式加进来的号，不做群发。
+   */
+  sendAllowlist: number[];
 }
 
 export const HISTORY_MAX_LIMIT = 50;
@@ -37,6 +49,8 @@ export const DEFAULT_RETENTION_DAYS = 10;
 // 占位默认值：真实主人 QQ 由 data/qq/config.json（不入库）或 DAFEIYU_QQ_OWNER_ID 提供。
 export const DEFAULT_OWNER_QQ = 10001;
 export const BILI_PUSH_TARGETS_LIMIT = 20;
+/** 「主动发消息」额外收件人上限。 */
+export const SEND_ALLOWLIST_LIMIT = 50;
 
 /** 可写字段白名单：面板/控制口只接受这些键。 */
 export const QQ_CONFIG_KEYS = [
@@ -46,6 +60,8 @@ export const QQ_CONFIG_KEYS = [
   "biliPushTargets",
   "historyMaxMessages",
   "retentionDays",
+  "agentTimeoutMs",
+  "sendAllowlist",
 ] as const;
 
 function clamp(n: number, min: number, max: number): number {
@@ -68,8 +84,8 @@ function toPositiveInts(value: unknown): number[] {
 }
 
 /** 去重 + 截断到上限的收件人列表。 */
-function toUids(value: unknown): number[] {
-  return [...new Set(toPositiveInts(value))].slice(0, BILI_PUSH_TARGETS_LIMIT);
+function toUids(value: unknown, limit = BILI_PUSH_TARGETS_LIMIT): number[] {
+  return [...new Set(toPositiveInts(value))].slice(0, limit);
 }
 
 /** 布尔开关：空串 = 用默认；`0/off/false/no` = 关。 */
@@ -81,7 +97,12 @@ function envOptOut(env: NodeJS.ProcessEnv, key: string, fallback: boolean): bool
 
 /** 深拷贝一层数组字段，避免外部改动污染内部状态。 */
 function cloneConfig(config: QqConfig): QqConfig {
-  return { ...config, groups: [...config.groups], biliPushTargets: [...config.biliPushTargets] };
+  return {
+    ...config,
+    groups: [...config.groups],
+    biliPushTargets: [...config.biliPushTargets],
+    sendAllowlist: [...config.sendAllowlist],
+  };
 }
 
 /** 环境变量 + 内置默认（不含配置文件）。 */
@@ -97,6 +118,9 @@ export function envConfig(env: NodeJS.ProcessEnv = process.env): QqConfig {
       1,
       RETENTION_DAYS_LIMIT,
     ),
+    // 主人单轮上限：环境变量可覆盖默认 15 分钟，越界夹到 1 分钟–1 小时。
+    agentTimeoutMs: clampTimeoutMs(envInt(env, "DAFEIYU_QQ_AGENT_TIMEOUT_MS", DEFAULT_OWNER_TIMEOUT_MS)),
+    sendAllowlist: toUids(env.DAFEIYU_QQ_SEND_ALLOWLIST, SEND_ALLOWLIST_LIMIT),
   };
 }
 
@@ -128,6 +152,10 @@ export function parseConfig(raw: unknown, fallback: QqConfig): QqConfig {
   if (Number.isInteger(o.retentionDays)) {
     out.retentionDays = clamp(o.retentionDays as number, 1, RETENTION_DAYS_LIMIT);
   }
+  if (Number.isInteger(o.agentTimeoutMs) && (o.agentTimeoutMs as number) > 0) {
+    out.agentTimeoutMs = clampTimeoutMs(o.agentTimeoutMs);
+  }
+  if (o.sendAllowlist !== undefined) out.sendAllowlist = toUids(o.sendAllowlist, SEND_ALLOWLIST_LIMIT);
   return out;
 }
 

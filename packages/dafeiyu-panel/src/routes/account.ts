@@ -2,7 +2,7 @@
  * 主人账号写面（设计 §4「账号」行）——只代理 QQ 控制口，不落盘。
  *
  * `GET /api/account`：读回 QQ 侧当前运行时配置（账号页展示「改之前是什么」，只读、不审计）。
- * `POST /api/account/qq`：主人 QQ 号 / 群白名单 / 日报推送开关与收件人 / 历史条数 / 逐字保留天数。
+ * `POST /api/account/qq`：主人 QQ 号 / 群白名单 / 日报推送开关与收件人 / 历史条数 / 逐字保留天数 / 单轮超时。
  * 真源是 QQ 进程的 `data/qq/config.json`（`ConfigStore` 原子写），面板只转发 + 审计。
  *
  * - 字段白名单外的键一律 400（面板不做「顺手多写一个字段」的事）；
@@ -23,8 +23,11 @@ export const QQ_CONFIG_PATH = "/internal/config";
 export const HISTORY_MAX_LIMIT = 50;
 export const RETENTION_DAYS_LIMIT = 90;
 export const BILI_PUSH_TARGETS_LIMIT = 20;
+/** 主人单轮上限的合法区间：1 分钟–1 小时（与 dafeiyu-qq 的 agent.ts 一致）。 */
+export const AGENT_TIMEOUT_MIN_MS = 60_000;
+export const AGENT_TIMEOUT_MAX_MS = 60 * 60_000;
 
-type FieldKind = "owner" | "bool" | "uids" | "list" | "history" | "retention";
+type FieldKind = "owner" | "bool" | "uids" | "list" | "history" | "retention" | "timeout";
 
 export const ACCOUNT_QQ_FIELDS: Record<string, FieldKind> = {
   ownerQQ: "owner",
@@ -33,6 +36,7 @@ export const ACCOUNT_QQ_FIELDS: Record<string, FieldKind> = {
   biliPushTargets: "uids",
   historyMaxMessages: "history",
   retentionDays: "retention",
+  agentTimeoutMs: "timeout",
 };
 
 function assertField(name: string, kind: FieldKind, value: unknown): void {
@@ -58,6 +62,12 @@ function assertField(name: string, kind: FieldKind, value: unknown): void {
   }
   if (kind === "retention" && (value < 1 || value > RETENTION_DAYS_LIMIT)) {
     throw new HttpError(400, `retentionDays 必须在 1–${RETENTION_DAYS_LIMIT} 之间`);
+  }
+  if (kind === "timeout" && (value < AGENT_TIMEOUT_MIN_MS || value > AGENT_TIMEOUT_MAX_MS)) {
+    throw new HttpError(
+      400,
+      `agentTimeoutMs 必须在 ${AGENT_TIMEOUT_MIN_MS}–${AGENT_TIMEOUT_MAX_MS} 毫秒（1–60 分钟）之间`,
+    );
   }
 }
 

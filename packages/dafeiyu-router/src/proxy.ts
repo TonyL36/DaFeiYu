@@ -1,6 +1,7 @@
 import { route, fallbackChain, type RouteDecision } from "./route";
 import { loadRegistry, hasKey, type ProviderConfig, type Registry } from "./config";
 import type { Category } from "./classify";
+import { applySelection, type Selection } from "./selection";
 
 /** OpenAI chat-completions request body (the subset we care about). */
 export interface ChatCompletionBody {
@@ -44,14 +45,16 @@ export function hasImage(body: ChatCompletionBody): boolean {
   return false;
 }
 
-/** Decide which provider should handle this request. */
+/** Decide which provider should handle this request (运行时选择覆盖后)。 */
 export function decide(
   body: ChatCompletionBody,
   registry: Registry,
   env: NodeJS.ProcessEnv = process.env,
+  selection: Selection | null = null,
 ): RouteDecision {
   const text = extractUserText(body);
-  return route({ text, hasImage: hasImage(body) }, registry, { env, requireKey: true });
+  const decision = route({ text, hasImage: hasImage(body) }, registry, { env, requireKey: true });
+  return applySelection(decision, selection, registry, env);
 }
 
 /**

@@ -311,4 +311,28 @@ describe("sudo 闸（集成）", () => {
     });
     expect(res.status).toBe(400);
   });
+
+  it("单轮超时越界 → 400；合法值只受上下限约束（60000–3600000 毫秒）", async () => {
+    const cookie = await loginCookie();
+    for (const agentTimeoutMs of [1_000, 60 * 60_000 + 1]) {
+      const id = await ticketId(cookie);
+      const res = await request("/api/account/qq", {
+        method: "POST",
+        headers: { Cookie: cookie, "X-Panel-Sudo": id },
+        body: { agentTimeoutMs },
+      });
+      expect(res.status).toBe(400);
+      expect(res.body).toContain("agentTimeoutMs");
+    }
+
+    // 合法值能过校验（没配 QQ 控制令牌 → 如实 configured:false，不伪造成功）。
+    const id = await ticketId(cookie);
+    const ok = await request("/api/account/qq", {
+      method: "POST",
+      headers: { Cookie: cookie, "X-Panel-Sudo": id },
+      body: { agentTimeoutMs: 600_000 },
+    });
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body)).toMatchObject({ ok: false, configured: false });
+  });
 });

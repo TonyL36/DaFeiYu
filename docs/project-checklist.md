@@ -55,7 +55,7 @@
 
 | 项目 | 状态 | 核实结果 |
 | --- | --- | --- |
-| 原生 Agent 接回 QQ | **代码已落地、默认开启** | `adapter.ts` 优先走 `agent.ts`（`dsh --profile headless`），失败回退单轮转发；`DAFEIYU_QQ_AGENT=0` 才关闭 |
+| 原生 Agent 接回 QQ | **代码已落地、默认开启** | `adapter.ts` 优先走 `agent.ts`（`dsh --profile headless`），失败回退单轮转发；`DAFEIYU_QQ_AGENT=0` 才关闭。**主人单轮上限 15 分钟**（`data/qq/config.json` 的 `agentTimeoutMs` / 环境变量 `DAFEIYU_QQ_AGENT_TIMEOUT_MS`，1–60 分钟，面板可改、热生效；非主人仍 2 分钟）；超时/崩溃/空答案时**主动私聊主人**告知「这轮没跑完、下面的回答没查证」，不再静默降级 |
 | 搜索、来源与多轮上下文 | **多轮+搜索均已真机验收通过** | `history.ts` 两条路线都在用；headless 的 `web_search` 由 DSH `dsh-web` seam 提供，**只内置 DeepSeek 系 provider**（`deepseek-official` 走 Anthropic Messages + `web_search_20250305`；`deepseek-search-api` 走 DeepSeek 专有 `/v1/tools/search`），均需 `DEEPSEEK_API_KEY`。经核实 ZAI/QWEN 密钥**不能**直接替代（wire format/端点不兼容）；已定由用户通过 DSH 凭据 UI 提供 `DEEPSEEK_API_KEY`（已写入 `.credentials.yaml` 的 `refs`，由 Agent overlay 重新打开 `credentials` 插件读取）。真机探针（2026-11-28）：问俄乌最新新闻 → 返回带日期+URL 的真实来源（VietnamPlus + 路透），结论符合人设，纯文本无 markdown。模型推理仍走 `dafeiyu-router/qwen4-max`，DeepSeek key 仅用于搜索 |
 | “温和小傲娇”统一人设 | **已统一为 v4** | `config/persona/dafeiyu.persona.md` 与 B 站 `personaPrompt` 同为 v4，含“纯文本、像人不像说明书”约束 |
 | QQ 看图、本地表情库 | **看图真机验收通过；表情库已实现并验证生成** | 看图：`buildVisionContent`+`handleVision` 走 vision 路由（glm-4.6v-flash），`DAFEIYU_QQ_VISION=0` 才关闭；真机（2026-11-28）：用户发鲸鱼娘表情包 → 返回准确描述且贴合人设。NapCat 图片为 QQ 公网 CDN URL，`resolveImageSource` 统一处理（公网直传/本地 URL 下载转 base64/本地文件读取转 base64）。表情库：`emoji.ts` 实现「关键词 → L2 写 prompt → CogView-3-flash 生图 → 本地缓存」，`DAFEIYU_QQ_EMOJI=0` 关闭；触发词「发个xxx表情包/来个xxx表情」等；真机生成验证通过（开心主题 65KB PNG 落盘） |
@@ -114,7 +114,7 @@
 - [x] W1 sidecar 实机起服：`/health` 返回真实 wxid；缺 token 401、非回环 Host 403。
 - [x] 私聊闭环实测：Node `/internal/send-private` → sidecar → 微信 8.5s 落库；主人提问「你是大肥鱼吗？」13s 后收到 Agent 回复；`Listener` → `/internal/ingest` 推送正常，自身消息判定 `ignored-self`。
 - [ ] 群聊实测按用户指令暂停（群发送曾出现「发出后被撤回」）：A3 群 @ 回复、A4 白名单、A5 限流 待用户指定测试群后验收。
-- [ ] 面板接入：本轮面板零改动，仅按 `/internal/*` + `X-Control-Token` 预留（8083）。
+- [x] 面板接入（2026-11-30）：`loopback.ts` 增加 `wechat` 目标（`http://127.0.0.1:8083`）；新增 [routes/wechat.ts](../packages/dafeiyu-panel/src/routes/wechat.ts) —— `GET /api/wechat/state`、`GET|POST /api/wechat/config`、`POST /api/wechat/send-owner`，两条写路由进 `SUDO_ROUTES`；总览页新增「微信」卡并并入一句话结论，账号页新增「微信通道配置」卡（before 对照 + 只提交改动字段 + 二次密码）。写面字段白名单与微信侧上限一致（`groups` 可空、`groupTriggers` 不可空、端口不可写），收件人由 `/internal/state` 的 `ownerWxid` 推导、占位值直接拒发。缺 `DAFEIYU_WECHAT_CONTROL_TOKEN` 时四条路由均回 `200 + configured:false` 且**不发请求**。面板单测 **15 文件 184 项全绿**（新增 `test/wechat.test.ts` 10 条）。
 
 ### 新增范围：本机可视化控制面板（已完成，公网部分不做）
 
@@ -166,7 +166,7 @@
 
 | Doc | Diátaxis quadrant (tutorial / how-to / reference / explanation) | Responsibility path | Source of truth | Last verified | Verification cadence | Staleness signal |
 | --- | --- | --- | --- | --- | --- | --- |
-| [主清单](project-checklist.md) | reference | 助手交付后更新，用户定范围 | 代码、测试、原生配置、平台回执 | 2026-11-29 | 每次交付 / 7 天 | 已变更无新证据 |
+| [主清单](project-checklist.md) | reference | 助手交付后更新，用户定范围 | 代码、测试、原生配置、平台回执 | 2026-11-30 | 每次交付 / 7 天 | 已变更无新证据 |
 | [最初设计](superpowers/specs/2026-11-28-dafeiyu-design.md)（architectural） | explanation | 用户批准，助手维护关联决策 | 原始 R1–R7 与获批范围 | 2026-11-28 范围核对 | 每次范围变更 / 30 天 | 新决策未链接 |
 | [MVP1 计划](superpowers/plans/2026-11-28-mvp1-foundation.md) | how-to | 助手标注历史计划 | 原始步骤，仅供追溯 | 2026-11-28 状态核对 | 不再作为当前执行计划 | 读者将旧勾选当现状 |
 | [DSH 留痕](install-log/2026-11-28-dsh-install.md) | reference | 助手追加真实记录 | 历史命令输出 | 2026-11-28 核对 | 安装 / 依赖变更 | 早期失败或待办被当最新 |
@@ -177,7 +177,7 @@
 | [增补设计](superpowers/specs/2026-11-28-qq-agent-search-archive-design.md)（architectural） | explanation | 助手实施与验收 | 用户已批准的目标 | 2026-11-28，图片范围已确定 | 每次实施边界变化 | 被当成已上线 |
 | [人设 v4 候选](superpowers/specs/2026-11-28-dafeiyu-persona-v4-proposal.md) | reference | 助手候选稿，正式配置落地后关联 | 风格建议，不是运行提示词 | 2026-11-28 文件核对 | 正式人设更新 | 候选与运行混淆 |
 | [阶段零计划](superpowers/plans/2026-11-28-qq-agent-phase0-verification.md) | how-to | 助手逐项记录证据 | 实施前接口侦察 | 2026-11-28，运行契约仍待验证 | 每次前置验证 | 前置通过被当成功能交付 |
-| [面板使用指南](panel-guide.md) | how-to | 助手更新，用户按指南运行 | 当前启动命令、环境变量、端口与六导航操作 | 2026-11-29 按实测命令与六导航核对 | 端口/环境变量/启动步骤变化 / 7 天 | 命令、端口或 token 流程变化 |
+| [面板使用指南](panel-guide.md) | how-to | 助手更新，用户按指南运行 | 当前启动命令、环境变量、端口与六导航操作 | 2026-11-30 补微信控制口/令牌与两处微信卡片（184 项测试同轮） | 端口/环境变量/启动步骤变化 / 7 天 | 命令、端口或 token 流程变化 |
 | [面板设计](superpowers/specs/2026-11-29-dafeiyu-panel-design.md) | explanation | 用户批准，助手维护安全边界 | 注入点、写面白名单、§11 残余风险 | 2026-11-29 实施核对 | 暴露面或写面变化 / 30 天 | 公网化前未重审 §11 |
 | [面板计划 P0–P5](superpowers/plans/2026-11-29-dafeiyu-panel-p0-p5.md) | how-to | 助手标注执行顺序 | 阶段产出与验收门槛 | 2026-11-29 全部阶段完成 | 完成即转历史参考 | 读者把计划当交付证据 |
 | [面板重写设计](superpowers/specs/2026-11-29-dafeiyu-panel-rewrite-design.md) | explanation | 助手维护，用户批准路线与取舍 | §0.7 决策 + §2 十二条安全不变量 + §3 六导航 IA + §5 提案流 P1–P6 | 2026-11-29 R4/R6 落地 | 路线或安全边界变化 / 30 天 | §0.7 与实现漂移 |
@@ -193,7 +193,7 @@
 | 归档与恢复 | 模块已实现并默认启用，尚无真实数据写入 | 第一条数据写入、目录/格式变化 | 脱敏与恢复、删除验证；确认 `data/` 已被 `.gitignore` 忽略 |
 | 服务器常驻 | 未部署 | 首次部署、资源/版本变化 | systemd/容器、监控和恢复操作手册 |
 | 指标/仪表盘 | 尚无统一指标面板 | 新增状态接口或告警 | 明确“已提交/已确认/失败/未知”的指标口径，不伪报已有监控 |
-| 面板存活与鉴权 | 2026-11-29 本机实测五道闸、审计链、六导航；14 文件 174 项单测全绿（另 QQ 包 10 文件 124 项）；8 个 `/api/*` 端点带令牌真实冒烟全 200；B 站归档解析 138 行实证（面板后端已重启，新路由 `/api/bili/report` / `/api/bili/watched` 实测 200） | 端口/token/前端构建变化，公网化 | 公网前重审设计 §11；QQ 控制口 token 与 8081 监听需在部署时一并配置 |
+| 面板存活与鉴权 | 2026-11-30 本机实测五道闸、审计链、六导航；15 文件 184 项单测全绿（另 QQ 包 10 文件 124 项）；8 个 `/api/*` 端点带令牌真实冒烟全 200；B 站归档解析 138 行实证；本轮新增微信 4 条路由（缺 token 回 `configured:false`、无 sudo 票 403、写配置落 `wechat.config.update` 审计，均有单测） | 端口/token/前端构建变化，公网化 | 公网前重审设计 §11；QQ 控制口 token 与 8081 监听、`DAFEIYU_WECHAT_CONTROL_TOKEN` 与 8083 监听需在部署时一并配置（一键启动器已自动注入） |
 
 文档交付检查：本轮对改动文件执行本地链接/锚点检查及 `git diff --check`；运行两个包测试与类型检查。仓库尚未配置文档 CI，不能声称每次 PR 自动执行。
 后续每个文档变更需关联功能条目、运行同样检查并记录结果；引入 CI 时将链接检查和格式检查作为每次文档 PR 必跑项。
@@ -215,3 +215,11 @@
    - 证据（本轮复跑）：面板 `tsc --noEmit` 通过、**13 文件 170 项单测全绿**、`typecheck:web` 通过、`build:web` 43 modules 产出 `index-CZfUsUBI.js` 197.42kB（gzip 64.45kB）、后端 `dependencies` 为空；QQ 进程带 `DAFEIYU_QQ_CONTROL_TOKEN` 重启后 8081 监听、NapCat connected、B 站推送桥启用；8 个 `/api/*` 端点带令牌真实冒烟全 200。**面板后端已重启生效**：旧 19:26 非 watch 进程（PID 31764）已停，本轮新增的 `/api/bili/report`、`/api/bili/watched`（读 `digest/<月>.md`）与 `keywords` list 写面均已在 8790 实测生效（report 200 / watched 200 / 51 项超限 → 新 400 文案，见留痕 §4.16）；前端静态产物已换新。
    - 本轮**未提交**；浏览器全流程截图受工作区根目录限制未取（仅确认首屏无 console 报错）；真机「发图带上下文 / 记忆摘要可见 / 日报双端实收」待用户侧触发。
    - 过程记录见 [面板重写留痕](install-log/2026-11-29-panel-rewrite.md)。
+8. **2026-12-02 漏回补发与出站标记泄漏**：
+   - P1 漏回：QQ 用户 `<QQ号>` 14:51 的提问在 `dafeiyu-qq` 重启窗口（15:08:44 起、15:08:58 连上）被 NapCat 侧丢弃，adapter 未收到，归档与逐字记忆均无记录；已按主人要求补发（临时切换 `ownerQQ` 后立即还原，正式化方案见设计稿 §4）。
+   - P2 标记泄漏：`[sticker:REF]` 以字面文本外发（用户确认多次出现）已修——`parseReply` 未命中标记改为丢弃，`sendReply` / `sendPrivate` / `sendStickerReply` 三个出口统一 `stripStickerMarks` 兜底；新增 9 项单测，`dafeiyu-qq` 12 文件 **158 项全绿** + `tsc --noEmit` 通过。常驻进程**未重启**，修复下次重启生效。
+   - 设计稿：[QQ 漏回补发与出站渲染设计](superpowers/specs/2026-12-02-qq-outbound-and-backfill-design.md)（P0/P1 已落地；P2 面板并行实施中；P3 outbox+inbound、P4 启动门控待确认）。
+   - P1 已落地（代码 + 单测，重启后生效）：`src/backfill.ts`（`/internal/send`：多收件人、主人/白名单/已有私聊往来三重判定、幂等台账、deliveries+chats+逐字记忆、可选补记问题）、`src/missed.ts`（NapCat 日志与逐字记忆差集 → 疑似漏回；补答限量：单次 ≤5、同人 1 小时 ≤1、间隔 20s）、`src/send-cli.ts`（`npm run send`）、`src/control.ts` 三条新路由；`dafeiyu-qq` 15 文件 **177 项测试全绿** + `tsc --noEmit` 通过。
+   - P2 面板已落地：`packages/dafeiyu-panel/src/routes/qq-messages.ts`（`/api/qq/{contacts,send,missed,answer-missed}`，写面走 sudo + 审计、不记正文）+ 账号页「发消息」卡（**主人默认勾选**、联系人多选/组合、手动输入）+ 会话页「漏回消息」卡；面板 **16 文件 195 项单测全绿**、`typecheck`/`typecheck:web`/`build:web` 通过。
+   - P3 启动补答已落地：`dafeiyu-qq` **每次启动后只扫一次**「上次进程停止 → 本次启动」窗口（每分钟心跳定位；无心跳回看 30 分钟，最长 6 小时），每轮最多 2 条、同一人 1 小时 ≤1、间隔 20s；不做定时扫描、不做全量扫描（`DAFEIYU_QQ_AUTO_MISSED=0` 关闭）。实测重启后日志输出「启动后漏回补答：补 0 条（窗口 …）」。手动补答仍可走面板「漏回消息」按钮或 `npm run send -- --answer-missed N`。
+   - 生效状态：QQ 适配器（8080/8081）与控制面板（8790）均已重启，`/internal/send`、`/internal/missed`、`/api/qq/*` 实测在线；面板重启后需用原密码重新登录。outbox 离线队列、入站缓冲重放与 launcher 启动门控（P3b/P4）未做。

@@ -53,6 +53,28 @@ export function toPlainText(input: string): string {
   return s.trim();
 }
 
+/** `[sticker:REF]` 标记，与 nekowhale 的 MARK 保持一致（1–80 字、不跨行、带右括号）。 */
+const STICKER_MARK = /\[sticker:[^\]\n]{1,80}\]/gu;
+
+/**
+ * 表情标记兜底：把**没有被解析成图片**的 `[sticker:REF]` 从要发出去的纯文本里抹掉。
+ *
+ * 为什么需要：模型按人设会写 `[sticker:思考]`，正常路径由 StickerService.parseReply
+ * 拆成「文字段 + 表情段」；但下面这几种情况标记会原样落进 QQ 文本，用户看到的就是
+ * 一串方括号（实测出现过多次，见 docs/superpowers/specs/2026-12-02-qq-outbound-and-backfill-design.md）：
+ *   1. 表情服务关闭（DAFEIYU_STICKER=0）；
+ *   2. 参考名不存在 / 被黑白名单挡掉，parseReply 解析不出来；
+ *   3. 主动推送（日报 / 早安问候 / 定时提醒 / 控制口 send-private）走的是纯文本路径。
+ * 这一层是最后一道保险：宁可少发一个表情，也不能把标记当正文发出去。
+ */
+export function stripStickerMarks(input: string): string {
+  const s = String(input ?? "");
+  if (!s.includes("[sticker:")) return s;
+  const out = s.replace(STICKER_MARK, "");
+  // 标记被夹在句子中间时（「好的[sticker:X]收到」），删掉后可能留下两个空格，收一下。
+  return out.replace(/[ \t]{2,}/gu, " ").replace(/[ \t]+$/u, "");
+}
+
 /**
  * 按 maxLen 切成多段（QQ 单条消息过长会被截断，交给调用方决定是否分条发送）。
  * 优先在换行处切，避免把一句话劈成两半。

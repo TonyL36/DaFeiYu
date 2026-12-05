@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import yaml from "js-yaml";
 import type { Tier, Category } from "./classify";
 
@@ -30,6 +30,20 @@ export function loadRegistry(filePath: string): Registry {
     throw new Error(`invalid registry file: ${filePath}`);
   }
   return raw as Registry;
+}
+
+/**
+ * 合并手工配置 + 自动导入配置。手工 `configPath` 优先（同名供应商以它为准）；
+ * `importedPath` 不存在时退回只有手工配置。
+ */
+export function loadMergedRegistry(configPath: string, importedPath: string): Registry {
+  const base = loadRegistry(configPath);
+  if (!importedPath || !existsSync(importedPath)) return base;
+  const imported = loadRegistry(importedPath);
+  return {
+    tiers: { ...base.tiers, ...imported.tiers },
+    providers: { ...imported.providers, ...base.providers },
+  };
 }
 
 /**

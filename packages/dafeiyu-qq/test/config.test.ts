@@ -12,6 +12,11 @@ import {
   envConfig,
   parseConfig,
 } from "../src/config";
+import {
+  DEFAULT_OWNER_TIMEOUT_MS,
+  MAX_AGENT_TIMEOUT_MS,
+  MIN_AGENT_TIMEOUT_MS,
+} from "../src/agent";
 
 describe("envConfig", () => {
   it("空环境变量用内置默认，而不是把空串当 0", () => {
@@ -21,7 +26,17 @@ describe("envConfig", () => {
     expect(cfg.biliPushTargets).toEqual([]);
     expect(cfg.historyMaxMessages).toBe(DEFAULT_HISTORY_MAX);
     expect(cfg.retentionDays).toBe(DEFAULT_RETENTION_DAYS);
+    expect(cfg.agentTimeoutMs).toBe(DEFAULT_OWNER_TIMEOUT_MS);
     expect(cfg.groups).toEqual([]);
+  });
+
+  it("主人单轮上限可配，越界值收口", () => {
+    expect(envConfig({ DAFEIYU_QQ_AGENT_TIMEOUT_MS: "600000" }).agentTimeoutMs).toBe(600_000);
+    expect(envConfig({ DAFEIYU_QQ_AGENT_TIMEOUT_MS: "1000" }).agentTimeoutMs).toBe(MIN_AGENT_TIMEOUT_MS);
+    expect(envConfig({ DAFEIYU_QQ_AGENT_TIMEOUT_MS: "999999999" }).agentTimeoutMs).toBe(
+      MAX_AGENT_TIMEOUT_MS,
+    );
+    expect(envConfig({ DAFEIYU_QQ_AGENT_TIMEOUT_MS: "abc" }).agentTimeoutMs).toBe(DEFAULT_OWNER_TIMEOUT_MS);
   });
 
   it("读环境变量并做边界收口", () => {
@@ -99,6 +114,15 @@ describe("parseConfig", () => {
     cfg.groups.push(1);
     expect(fallback.groups).toEqual([]);
   });
+
+  it("agentTimeoutMs：合法值收边、类型不对回退兜底", () => {
+    expect(parseConfig({ agentTimeoutMs: 600_000 }, fallback).agentTimeoutMs).toBe(600_000);
+    expect(parseConfig({ agentTimeoutMs: 1_000 }, fallback).agentTimeoutMs).toBe(MIN_AGENT_TIMEOUT_MS);
+    expect(parseConfig({ agentTimeoutMs: 999 * 60 * 60_000 }, fallback).agentTimeoutMs).toBe(
+      MAX_AGENT_TIMEOUT_MS,
+    );
+    expect(parseConfig({ agentTimeoutMs: "600000" }, fallback).agentTimeoutMs).toBe(fallback.agentTimeoutMs);
+  });
 });
 
 describe("ConfigStore", () => {
@@ -136,5 +160,14 @@ describe("ConfigStore", () => {
     store.get().biliPushTargets.push(123);
     expect(store.get().groups).toEqual([]);
     expect(store.get().biliPushTargets).toEqual([]);
+  });
+
+  it("agentTimeoutMs 在白名单内：save 落盘、reload 读回", () => {
+    const file = join(dir, "qq", "config.json");
+    const store = new ConfigStore({ file, env: {} as NodeJS.ProcessEnv, log: () => {} });
+    expect(store.save({ agentTimeoutMs: 600_000 })?.agentTimeoutMs).toBe(600_000);
+
+    const reread = new ConfigStore({ file, env: {} as NodeJS.ProcessEnv, log: () => {} });
+    expect(reread.get().agentTimeoutMs).toBe(600_000);
   });
 });

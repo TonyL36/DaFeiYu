@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { toPlainText, splitForQQ } from "../src/format";
+import { toPlainText, splitForQQ, stripStickerMarks } from "../src/format";
 
 describe("toPlainText", () => {
   it("strips headings, bold and bullet markers", () => {
@@ -28,6 +28,27 @@ describe("toPlainText", () => {
 
   it("leaves plain text untouched", () => {
     expect(toPlainText("在。说吧，今天折腾什么？")).toBe("在。说吧，今天折腾什么？");
+  });
+});
+
+describe("stripStickerMarks", () => {
+  it("抹掉句子中间的标记，不留多余空格", () => {
+    expect(stripStickerMarks("好的[sticker:思考]收到")).toBe("好的收到");
+    expect(stripStickerMarks("好的 [sticker:思考] 收到")).toBe("好的 收到");
+  });
+
+  it("开头/结尾/只有标记时也能清干净", () => {
+    expect(stripStickerMarks("[sticker:不存在的]开头")).toBe("开头");
+    expect(stripStickerMarks("结尾[sticker:不存在的]")).toBe("结尾");
+    expect(stripStickerMarks("[sticker:开心]")).toBe("");
+  });
+
+  it("多个标记只删标记、正文顺序不变", () => {
+    expect(stripStickerMarks("一[sticker:a]二[sticker:b]三")).toBe("一二三");
+  });
+
+  it("没有标记时原样返回（含普通方括号）", () => {
+    expect(stripStickerMarks("数组 a[0] 和 [表情:笑] 都不动")).toBe("数组 a[0] 和 [表情:笑] 都不动");
   });
 });
 

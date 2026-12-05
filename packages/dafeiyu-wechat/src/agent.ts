@@ -13,7 +13,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export interface AgentTurn {
   role: "user" | "assistant";
@@ -36,20 +36,40 @@ export const AGENT_INSTRUCTIONS =
   "- 只用纯文本回复，不要 markdown（不要 # 标题、**加粗**、- 列表、` 反引号、表格）。\n" +
   "- 这是微信聊天，像真人一样一两句到几句话说清，别写成分点汇报或说明书。\n" +
   "- 涉及最新消息 / 事实且你不确定时，先用搜索工具查证，再说结论并注明来源和时间；查不到就直说没查到，别用旧知识冒充今天。\n" +
-  "- 直接输出你要发给用户的回复本身，不要写「回复：」这类标签。\n" +
-  "- 不需要、也无法在微信里发送表情包图片，用文字表达情绪即可。";
+  "- 直接输出你要发给用户的回复本身，不要写「回复：」这类标签。";
 
-/** 构造 headless 任务文本。 */
+/** 表情包能力只在私聊开放，所以这句只在私聊任务里追加。 */
+const STICKER_INSTRUCTIONS =
+  "- 想发表情包时，在回复里单独写一个标记 [sticker:情绪词或表情名]，例如 [sticker:开心]、[sticker:无语]；一次最多一个，别滥用，多数时候用文字就够。\n" +
+  "- 表情标记必须原样保留（不要加反引号、不要解释它），系统会把它换成表情图发给对方。";
+
+/**
+ * 构造 headless 任务文本。顺序（设计 §6.4）：
+ * 人设 → 语气片段 → **长期摘要** → 最近逐字历史 → 本轮问题。
+ */
 export function buildAgentTask(
   persona: string,
   userText: string,
   history: AgentTurn[] = [],
   scene: "private" | "group" = "private",
   senderName = "",
+  styleFragment = "",
+  longTermSummary = "",
 ): string {
   const where =
     scene === "group" ? `现在通过微信群聊和用户聊天（说话的是「${senderName || "群友"}」）` : "现在通过微信私聊和用户聊天";
   const parts: string[] = [`你是「大肥鱼」，${where}。下面是人设，按它说话：`, "", persona.trim(), ""];
+  const style = styleFragment.trim();
+  if (style) parts.push(style, "");
+  const memory = longTermSummary.trim();
+  if (memory) {
+    parts.push(
+      "===== 关于这位用户的长期记忆（供你理解他是谁、在意什么，不要复述）=====",
+      memory,
+      "===== 长期记忆结束 =====",
+      "",
+    );
+  }
   if (history.length) {
     parts.push("===== 对话历史（供你理解上下文，不要复述）=====");
     for (const m of history) {
@@ -57,7 +77,12 @@ export function buildAgentTask(
     }
     parts.push("===== 历史结束 =====", "");
   }
-  parts.push(`用户这次说：${userText}`, "", AGENT_INSTRUCTIONS);
+  parts.push(
+    `用户这次说：${userText}`,
+    "",
+    AGENT_INSTRUCTIONS,
+    ...(scene === "private" ? ["", STICKER_INSTRUCTIONS] : []),
+  );
   return parts.join("\n");
 }
 
@@ -98,8 +123,11 @@ export function resolveDshBin(env: NodeJS.ProcessEnv = process.env): string | nu
   return null;
 }
 
-/** 主人用的完整 overlay（全部工具可用）。 */
-export function ensureAgentOverlay(dshHome: string, provider: string, model: string): string | null {
+/**
+ * 主人用的完整 overlay（全部工具可用）。
+ * 失败直接抛错：写不出 overlay 就不该起 Agent（尤其是受限那一路，见 ensureRestrictedOverlay）。
+ */
+export function ensureAgentOverlay(dshHome: string, provider: string, model: string): string {
   const dir = join(dshHome, "wechat-agent");
   const file = join(dir, "headless-overlay.yml");
   const yml = [
@@ -113,22 +141,35 @@ export function ensureAgentOverlay(dshHome: string, provider: string, model: str
     "  config:",
     `    provider: ${provider}`,
     `    model: ${model}`,
+    // 主人可用定时能力：插 Host 级 schedule 服务 + 模型侧 schedule 工具。
+    // 非主人 overlay 不插（且显式禁用），所以定时只能主人用。
+    "- insert:",
+    "    - id: schedule",
+    "      name: '@deepseek-ai/dsh-schedule'",
+    "    - id: tool-schedule",
+    "      name: '@deepseek-ai/dsh-tool-schedule'",
+    // 主人是机器所有者，放开沙箱到整仓 + 不弹审批（写文件/执行/写插件不被卡）。
+    "- id: sandbox-policy",
+    "  config:",
+    "    mode: danger-full-access",
+    `    workspaceRoot: ${dirname(dshHome).replace(/\\/g, "/")}`,
+    "- id: approval",
+    "  config:",
+    "    policy: never",
     "",
   ].join("\n");
-  try {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(file, yml, "utf8");
-    return file;
-  } catch {
-    return null;
-  }
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, yml, "utf8");
+  return file;
 }
 
 /**
  * 非主人用的受限 overlay：保留聊天与只读联网，禁用会改动系统的工具。
  * 与 QQ 侧禁用清单保持一致，避免两条通道权限口径漂移。
+ * 失败直接抛错，**绝不返回「没有 overlay」**：没有 overlay 的 headless 进程会拿到
+ * DSH 的默认全工具集，等于把主人的权限发给陌生人（fail-closed 而不是 fail-open）。
  */
-export function ensureRestrictedOverlay(dshHome: string, provider: string, model: string): string | null {
+export function ensureRestrictedOverlay(dshHome: string, provider: string, model: string): string {
   const dir = join(dshHome, "wechat-agent");
   const file = join(dir, "headless-overlay-restricted.yml");
   const disabledTools = [
@@ -141,6 +182,8 @@ export function ensureRestrictedOverlay(dshHome: string, provider: string, model
     "tool-workflow",
     "tool-plugin-manager",
     "tool-skill",
+    "schedule",
+    "tool-schedule",
   ];
   const yml = [
     "- id: credentials",
@@ -156,13 +199,9 @@ export function ensureRestrictedOverlay(dshHome: string, provider: string, model
     ...disabledTools.flatMap((id) => [`- id: ${id}`, "  disabled: true"]),
     "",
   ].join("\n");
-  try {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(file, yml, "utf8");
-    return file;
-  } catch {
-    return null;
-  }
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(file, yml, "utf8");
+  return file;
 }
 
 function defaultRunner(opts: {
@@ -217,17 +256,18 @@ export class WeChatAgent {
     const dshHome = env.DSH_HOME ?? "";
     const provider = env.DAFEIYU_WECHAT_AGENT_PROVIDER ?? env.DAFEIYU_QQ_AGENT_PROVIDER ?? "dafeiyu-router";
     const model = env.DAFEIYU_WECHAT_AGENT_MODEL ?? env.DAFEIYU_QQ_AGENT_MODEL ?? "qwen4-max";
-    const overlay =
-      options.overlay ??
-      env.DAFEIYU_WECHAT_AGENT_OVERLAY ??
-      (dshHome
-        ? options.restricted
-          ? ensureRestrictedOverlay(dshHome, provider, model)
-          : ensureAgentOverlay(dshHome, provider, model)
-        : null);
+    // 受限身份不认环境变量里的 overlay：否则把 env 指到全工具 overlay 就等于给陌生人开后门。
+    const overlay = options.restricted
+      ? (options.overlay ?? (dshHome ? ensureRestrictedOverlay(dshHome, provider, model) : null))
+      : (options.overlay ??
+        env.DAFEIYU_WECHAT_AGENT_OVERLAY ??
+        (dshHome ? ensureAgentOverlay(dshHome, provider, model) : null));
 
     if (options.runner) {
       this.runner = options.runner;
+    } else if (options.restricted && !overlay) {
+      // fail-closed：拿不到受限 overlay 就不启动，绝不退回「不带 --patch」的默认全工具进程。
+      throw new Error("受限 Agent 缺少 overlay（DSH_HOME 未设置或写盘失败）；拒绝以全工具启动");
     } else {
       const bin = options.dshBin ?? resolveDshBin(env);
       if (!bin) throw new Error("找不到 dsh（@deepseek-ai/dsh/lib/bin.js）；可用 DAFEIYU_DSH_BIN 指定");
@@ -246,8 +286,10 @@ export class WeChatAgent {
     history: AgentTurn[] = [],
     scene: "private" | "group" = "private",
     senderName = "",
+    styleFragment = "",
+    longTermSummary = "",
   ): Promise<string | null> {
-    const task = buildAgentTask(this.persona, userText, history, scene, senderName);
+    const task = buildAgentTask(this.persona, userText, history, scene, senderName, styleFragment, longTermSummary);
     const answer = await this.runner(task);
     const text = String(answer ?? "").trim();
     return text ? text : null;

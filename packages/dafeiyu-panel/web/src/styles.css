@@ -145,6 +145,7 @@ code {
   display: flex;
   gap: 4px;
   flex: 1;
+  flex-wrap: wrap;
 }
 
 .tab {
@@ -153,9 +154,10 @@ code {
   background: transparent;
   color: var(--muted);
   font: inherit;
-  padding: 6px 14px;
+  padding: 6px 11px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s, color 0.15s;
 }
 
@@ -514,6 +516,75 @@ code {
   box-shadow: 0 0 0 3px rgba(62, 207, 174, 0.16);
 }
 
+/* 关系下拉：与普通输入框同款外观，但不撑满整栏。 */
+select.select {
+  appearance: none;
+  cursor: pointer;
+  width: auto;
+  min-width: 150px;
+  padding-right: 28px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.relation-field {
+  gap: 8px;
+}
+
+.relation-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.relation-title {
+  width: auto;
+  min-width: 180px;
+  flex: 0 1 220px;
+}
+
+.relation-summary,
+.relation-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.relation-compare {
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.relation-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.relation-field .memory-segments li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.notebook-done > summary {
+  cursor: pointer;
+  user-select: none;
+  margin: 4px 0;
+}
+
+.notebook-done .memory-segments {
+  max-height: 220px;
+  overflow: auto;
+}
+
 .textarea {
   resize: vertical;
   min-height: 74px;
@@ -718,6 +789,13 @@ input[type="range"]::-moz-range-thumb {
 .file-item-active:hover {
   border-color: var(--accent);
   background: rgba(62, 207, 174, 0.1);
+}
+
+.file-item-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .archive-main {
@@ -1057,4 +1135,56 @@ input[type="range"]::-moz-range-thumb {
     gap: 8px;
     align-items: baseline;
   }
+}
+
+/* ---------- 格物班心得 ---------- */
+
+.gewu-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.gewu-avatar {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--fg);
+}
+
+.gewu-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gewu-xinde {
+  white-space: pre-wrap;
+  line-height: 1.8;
+  color: var(--fg);
+}
+
+.gewu-comment {
+  background: rgba(24, 32, 42, 0.5);
+  border-left: 3px solid var(--accent, #7aa2f7);
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gewu-comment p {
+  white-space: pre-wrap;
+  line-height: 1.8;
+  margin: 0;
 }

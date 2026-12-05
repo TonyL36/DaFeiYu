@@ -204,6 +204,18 @@ function readProfiles(dir: string): Record<string, StylePatch> {
   return out;
 }
 
+/** 关系档位导出的默认语气（只含预设/滑杆，不含关系文字）。 */
+function readStyleDefaults(dir: string): Record<string, StylePatch> {
+  const raw = readJsonCached(join(dir, "style-defaults.json"));
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, StylePatch> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!PROFILE_KEY.test(key)) continue;
+    out[key] = normalizePatch(value);
+  }
+  return out;
+}
+
 export interface StyleScope {
   userId: number;
   groupId?: number;
@@ -216,6 +228,7 @@ export interface StyleScope {
 export function resolveStyleFragment(scope: StyleScope, dataDir = resolvePanelDataDir()): string {
   if (!dataDir) return "";
   let style = readSettings(dataDir);
+  const defaults = readStyleDefaults(dataDir);
   const profiles = readProfiles(dataDir);
 
   const keys: string[] = [];
@@ -224,7 +237,11 @@ export function resolveStyleFragment(scope: StyleScope, dataDir = resolvePanelDa
   }
   if (Number.isInteger(scope.userId) && scope.userId > 0) keys.push(`user:${scope.userId}`);
 
-  // 从低优先级到高优先级依次叠加
+  // 低优先级：关系档位给的默认语气；高优先级：面板里显式调过的覆盖。
+  for (const key of [...keys].reverse()) {
+    const patch = defaults[key];
+    if (patch) style = applyPatch(style, patch);
+  }
   for (const key of [...keys].reverse()) {
     const patch = profiles[key];
     if (patch) style = applyPatch(style, patch);

@@ -4,17 +4,19 @@
  * 与 QQ 侧 `packages/dafeiyu-qq/src/control.ts` 同构：只监听 127.0.0.1、必须带
  * `DAFEIYU_WECHAT_CONTROL_TOKEN`、缺 token 就不启动（不静默裸奔）。
  *
- * 暴露面刻意做窄，八项：
+ * 暴露面刻意做窄：
  *   GET  /internal/health        进程存活
  *   GET  /internal/state         在线状态 / 身份 / 人设来源 / 监听状态 / 已启用插件
  *   POST /internal/probe         探针快照（掉线诊断用，无副作用）
+ *   POST /internal/reconnect     一键重连：重新探活 sidecar → 成功则重启 listener
  *   POST /internal/send-private  仅允许发给主人自己
  *   POST /internal/ingest        sidecar 推送消息的入口（同样要求 X-Control-Token）
+ *   POST /internal/window        按配置几何定位并置前微信窗口
  *   GET  /internal/config        读运行时配置
  *   POST /internal/config        合并写入并即时生效（不重启进程）
  *   POST /internal/reload        从磁盘重读配置并即时生效
  *
- * 面板本轮零改动：后续接入只需按上述路由 + `X-Control-Token` 调用。
+ * 面板按上述路由 + `X-Control-Token` 调用。
  */
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -34,6 +36,8 @@ export interface ControlServerOptions {
   config?: ConfigStore;
   /** 配置变更后的副作用（重建限流参数、日志）。每次应用后调用一次。 */
   applyConfig?: (config: WeChatConfig) => void;
+  /** 一键重连：重新探活 sidecar、必要时重启 listener。不传时 `/internal/reconnect` 返回 501。 */
+  reconnect?: () => Promise<{ ok: boolean; reason?: string } & Record<string, unknown>>;
   log?: (message: string) => void;
 }
 
@@ -135,6 +139,8 @@ function toSidecarMessage(body: Record<string, unknown>): SidecarMessage {
     senderName: body.senderName === undefined ? undefined : String(body.senderName),
     content: String(body.content ?? ""),
     createTime: Number(body.createTime ?? 0),
+    // 白名单放行：sidecar 解密落盘的图片路径（不在这里放行会被静默丢掉）。
+    imagePath: body.imagePath === undefined ? undefined : String(body.imagePath),
   };
 }
 
@@ -157,6 +163,7 @@ export function startControlServer(options: ControlServerOptions): StartResult |
   const { adapter } = options;
   const configStore = options.config;
   const applyConfig = options.applyConfig;
+  const reconnect = options.reconnect;
 
   function requireConfigStore(): ConfigStore {
     if (!configStore) throw new ControlError(501, "本进程未启用运行时配置文件");
@@ -221,6 +228,13 @@ export function startControlServer(options: ControlServerOptions): StartResult |
         });
         return;
 
+      case "POST /internal/reconnect": {
+        if (!reconnect) throw new ControlError(501, "本进程未启用重连回调");
+        const result = await reconnect();
+        sendJson(res, 200, { ...result, at: new Date().toISOString(), state: adapter.status });
+        return;
+      }
+
       case "POST /internal/send-private": {
         const body = await readJsonBody(req);
         const to = String(body.to ?? "").trim();
@@ -240,6 +254,26 @@ export function startControlServer(options: ControlServerOptions): StartResult |
         const message = toSidecarMessage(await readJsonBody(req));
         const result = await adapter.ingest(message);
         sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      case "POST /internal/window": {
+        // 按配置里的窗口几何定位并置前微信窗口（面板「应用窗口位置」用）。
+        const result = await adapter.prepareWindow();
+        sendJson(res, 200, { ok: result.ok === true, ...result });
+        return;
+      }
+
+      case "GET /internal/groups": {
+        // 面板勾选白名单用：列机器人在的所有群（id + 群名 + 是否已白名单）。
+        sendJson(res, 200, { ok: true, groups: await adapter.listGroups() });
+        return;
+      }
+
+      case "POST /internal/gewu/check": {
+        // 手动查漏：回扫格物班群消息，把漏掉的心得补录 + 补点评。
+        const result = await adapter.checkGewu();
+        sendJson(res, 200, result);
         return;
       }
 

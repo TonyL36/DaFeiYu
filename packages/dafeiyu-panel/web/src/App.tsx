@@ -1,8 +1,9 @@
 /**
- * 应用外壳：密码闸门 + 六导航 + 二次密码弹窗。
+ * 应用外壳：密码闸门 + 十个导航 + 二次密码弹窗。
  *
- * 导航按**任务**划分（设计 §3 信息架构）：总览 / 对话 / 人设 / 值守 / 账号 / 设置。
- * 每页首屏只回答一个问题，旧版四个 tab 的功能各自有归属，不丢功能。
+ * 页面按「通道 + 任务」划分：总览 / 对话 / QQ / 微信 / 格物班 / B站 / 登录 / 人设 / 模型 / 设置。
+ * 每个通道一页（QQ、微信、格物班、B站），三家的登录/扫码/重连集中在「登录」页；
+ * 会话与记忆在「对话」页按通道彻底分开。
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
@@ -20,18 +21,37 @@ import { Btn } from "./components/ui";
 import { AccountView } from "./views/AccountView";
 import { ConversationsView } from "./views/ConversationsView";
 import { DutyView } from "./views/DutyView";
+import { GewuView } from "./views/GewuView";
+import { LoginView } from "./views/LoginView";
 import { OverviewView } from "./views/OverviewView";
 import { PersonaView } from "./views/PersonaView";
+import { RouterView } from "./views/RouterView";
 import { SettingsView } from "./views/SettingsView";
+import { WeChatView } from "./views/WeChatView";
+import type { ConversationChannelView } from "./types";
 
-type Tab = "overview" | "conversations" | "persona" | "duty" | "account" | "settings";
+type Tab =
+  | "overview"
+  | "conversations"
+  | "qq"
+  | "wechat"
+  | "gewu"
+  | "bili"
+  | "login"
+  | "persona"
+  | "router"
+  | "settings";
 
 const TABS: { id: Tab; label: string; hint: string }[] = [
   { id: "overview", label: "总览", hint: "现在一切正常吗？" },
-  { id: "conversations", label: "对话", hint: "我跟谁聊了什么、她记得什么？" },
+  { id: "conversations", label: "对话", hint: "QQ / 微信分开看：我跟谁聊了什么、她记得什么？" },
+  { id: "qq", label: "QQ", hint: "QQ 连接、主人账号、发消息、漏回与掉线证据" },
+  { id: "wechat", label: "微信", hint: "微信通道：配置与会话" },
+  { id: "gewu", label: "格物班", hint: "格物班心得与先生点评" },
+  { id: "bili", label: "B站", hint: "值守、日报、主动看视频与 B 站归档" },
+  { id: "login", label: "登录", hint: "QQ / 微信 / B站 的登录、扫码与重连" },
   { id: "persona", label: "人设", hint: "她现在是谁？" },
-  { id: "duty", label: "值守", hint: "日报为什么没出？" },
-  { id: "account", label: "账号", hint: "主人账号与边界在哪？" },
+  { id: "router", label: "模型", hint: "L1/L2/看图分别用哪家 API？" },
   { id: "settings", label: "设置", hint: "面板自身安全吗？" },
 ];
 
@@ -128,6 +148,7 @@ export default function App() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [notice, setNotice] = useState("");
   const [tab, setTab] = useState<Tab>("overview");
+  const [convChannel, setConvChannel] = useState<ConversationChannelView>("qq");
   const [sudoAsk, setSudoAsk] = useState<SudoAsk | null>(null);
   const askRef = useRef<SudoAsk | null>(null);
 
@@ -238,12 +259,29 @@ export default function App() {
 
       <main className="main">
         {tab === "overview" && (
-          <OverviewView onOpenDuty={() => setTab("duty")} onOpenAccount={() => setTab("account")} />
+          <OverviewView
+            onOpenDuty={() => setTab("bili")}
+            onOpenQq={() => setTab("qq")}
+            onOpenWechat={() => setTab("wechat")}
+            onOpenLogin={() => setTab("login")}
+          />
         )}
-        {tab === "conversations" && <ConversationsView />}
+        {tab === "wechat" && (
+          <WeChatView
+            onOpenConversations={() => {
+              setConvChannel("wechat");
+              setTab("conversations");
+            }}
+            onOpenLogin={() => setTab("login")}
+          />
+        )}
+        {tab === "gewu" && <GewuView />}
+        {tab === "conversations" && <ConversationsView initialChannel={convChannel} />}
         {tab === "persona" && <PersonaView />}
-        {tab === "duty" && <DutyView onOpenAccount={() => setTab("account")} />}
-        {tab === "account" && <AccountView onOpenSettings={() => setTab("settings")} />}
+        {tab === "bili" && <DutyView onOpenLogin={() => setTab("login")} />}
+        {tab === "login" && <LoginView onOpenSettings={() => setTab("settings")} />}
+        {tab === "qq" && <AccountView />}
+        {tab === "router" && <RouterView />}
         {tab === "settings" && <SettingsView />}
       </main>
 

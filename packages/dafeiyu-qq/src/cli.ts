@@ -1,15 +1,20 @@
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { QQAdapter } from "./adapter";
 import { BiliReporter } from "./bili";
+import { BiliCommentReporter } from "./biliComment";
 import { Archive } from "./archive";
+import { sendMessage, listKnownContacts } from "./backfill";
 import { EmojiLibrary } from "./emoji";
 import { StickerService } from "./sticker";
 import { startControlServer } from "./control";
 import { ConfigStore, biliRecipients, type QqConfig } from "./config";
+import { Greeter } from "./greeter";
 import { ConversationStore } from "./history";
 import { MemoryStore, routerSummarizer } from "./memory";
+import { MissedService, STARTUP_LOOKBACK_MS, STARTUP_MAX_WINDOW_MS } from "./missed";
+import { ScheduleDeliverer } from "./scheduler";
 
 const port = Number(process.env.DAFEIYU_QQ_PORT ?? 8080);
 const routerUrl = process.env.DAFEIYU_ROUTER_URL ?? "http://localhost:8787/v1";
@@ -88,6 +93,7 @@ const adapter = new QQAdapter({
   ownerId: config.ownerQQ,
   groups: config.groups,
   historyMaxMessages: config.historyMaxMessages,
+  agentTimeoutMs: config.agentTimeoutMs,
 });
 
 // eslint-disable-next-line no-console
@@ -112,13 +118,15 @@ const envOff = (v: string | undefined) => /^(0|false|no|off)$/i.test(String(v ??
 console.log(
   `[dafeiyu-qq] 原生 Agent：${envOff(process.env.DAFEIYU_QQ_AGENT) ? "关闭（单轮转发）" : "已启用（搜索 / 多轮）"}` +
     ` ｜ 看图：${envOff(process.env.DAFEIYU_QQ_VISION) ? "关闭（仅兜底回复）" : "已启用"}` +
-    ` ｜ 主人：${config.ownerQQ} ｜ 群白名单：${config.groups.join(",") || "无"}`,
+    ` ｜ 主人：${config.ownerQQ} ｜ 单轮上限：${Math.round(config.agentTimeoutMs / 60_000)} 分钟（超时主动告知）` +
+    ` ｜ 群白名单：${config.groups.join(",") || "无"}`,
 );
 
 // B站日报 QQ 推送桥：收件人 = biliRecipients(config)。
 // **主人始终在内**；`biliPushTargets` 是额外收件人——填了就在主人之外顺带推给他们，空的就只推主人。
 // 轮询 dsh-bili-scroll 的报告文件，只推「每个目标还没见过的**新增条目**」；面板改配置后按 reload 即时切换。
 let reporter: BiliReporter | undefined;
+let commentReporter: BiliCommentReporter | undefined;
 /** 当前已生效的收件人指纹（逗号分隔）；空串 = 未启用。 */
 let reporterTargets = "";
 
@@ -133,6 +141,10 @@ function applyPushBridge(next: QqConfig): void {
     reporter = undefined;
     adapter.setReporter(undefined);
   }
+  if (commentReporter) {
+    commentReporter.stop();
+    commentReporter = undefined;
+  }
   reporterTargets = key;
 
   if (targets.length === 0) {
@@ -141,25 +153,39 @@ function applyPushBridge(next: QqConfig): void {
     return;
   }
 
+  const reportDir = process.env.DAFEIYU_BILI_REPORT_DIR ?? "d:/DaFeiYu/.dsh/bili-duty/out";
+  const seenPath = process.env.DAFEIYU_BILI_SEEN_PATH ?? "d:/DaFeiYu/.dsh/bili-duty/seen.md";
+  const intervalMs = Number(process.env.DAFEIYU_BILI_PUSH_INTERVAL_MS ?? 60_000);
+  const makeSend = (kind: "日报" | "评论") => (uid2: number, text: string) => {
+    const ok = adapter.sendPrivate(uid2, text);
+    archive?.recordDelivery({
+      channel: "qq",
+      to: String(uid2),
+      kind,
+      status: ok ? "accepted" : "unknown",
+      detail: ok ? "已交给连接发送" : "无在线连接，下个周期重试",
+    });
+    if (ok) archive?.appendPush("qq", text);
+    return ok;
+  };
+
   reporter = new BiliReporter({
-    reportDir: process.env.DAFEIYU_BILI_REPORT_DIR ?? "d:/DaFeiYu/.dsh/bili-duty/out",
+    reportDir,
     pushUserIds: targets,
-    intervalMs: Number(process.env.DAFEIYU_BILI_PUSH_INTERVAL_MS ?? 60_000),
-    send: (uid2, text) => {
-      const ok = adapter.sendPrivate(uid2, text);
-      archive?.recordDelivery({
-        channel: "qq",
-        to: String(uid2),
-        kind: "日报",
-        status: ok ? "accepted" : "unknown",
-        detail: ok ? "已交给连接发送" : "无在线连接，下个周期重试",
-      });
-      if (ok) archive?.appendPush("qq", text);
-      return ok;
-    },
+    intervalMs,
+    send: makeSend("日报"),
   });
   adapter.setReporter(reporter);
   reporter.start();
+
+  commentReporter = new BiliCommentReporter({
+    seenPath,
+    reportDir,
+    pushUserIds: targets,
+    intervalMs,
+    send: makeSend("评论"),
+  });
+  commentReporter.start();
   const extra = next.biliPushTargets.length
     ? `（主人 ${next.ownerQQ} + 额外 ${next.biliPushTargets.join(" / ")}）`
     : `（仅主人 ${next.ownerQQ}）`;
@@ -168,6 +194,52 @@ function applyPushBridge(next: QqConfig): void {
 }
 
 applyPushBridge(config);
+
+// 定时投递桥：读 DSH schedule 存储，到点的任务通过控制口发给主人（幂等，不重复发）。
+// headless Agent 是短命进程，靠它登记；真正到点发消息由这个常驻循环来做。
+const scheduleDeliverer = new ScheduleDeliverer(
+  resolve(process.env.DSH_HOME ?? "", "storages", "schedule.json"),
+  resolve(repoRoot, "data", "qq"),
+);
+const scheduleTimer = setInterval(() => {
+  for (const task of scheduleDeliverer.dueTasks()) {
+    const text = task.title && task.prompt
+      ? `【定时提醒】${task.title}\n${task.prompt}`
+      : (task.prompt || task.title);
+    if (!text.trim()) continue;
+    const ok = adapter.sendPrivate(config.ownerQQ, text);
+    // eslint-disable-next-line no-console
+    console.log(`[dafeiyu-qq] 定时投递 -> 主人 ${config.ownerQQ}：${text.slice(0, 60)}${ok ? "" : "（无在线连接，下轮重试？已标记，不重复）"}`);
+  }
+}, 60_000);
+scheduleTimer.unref?.();
+
+// 早安问候：每天固定时段给指定好友现写一句可爱问候（一天一次，失败重试）。
+const greeter = new Greeter(
+  resolve(repoRoot, "data", "qq", "greetings.json"),
+  resolve(repoRoot, "data", "qq", "greeting-state.json"),
+  async (prompt: string): Promise<string> => {
+    const resp = await fetch(`${routerUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "dafeiyu",
+        messages: [{ role: "user", content: prompt }],
+        stream: false,
+      }),
+    });
+    if (!resp.ok) throw new Error(`router returned ${resp.status}`);
+    const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    return data.choices?.[0]?.message?.content ?? "";
+  },
+  (to, text) => adapter.sendPrivate(to, text),
+);
+const greeterTimer = setInterval(() => {
+  void greeter.tick();
+}, 60_000);
+greeterTimer.unref?.();
+// eslint-disable-next-line no-console
+console.log(`[dafeiyu-qq] 早安问候：${greeter.ready ? `每天 ${greeter.target} 号问好` : "未启用（data/qq/greetings.json 未配）"}`);
 
 // 逐字落盘清理：启动时一次 + 每天一次。摘要是长期记忆，不受此影响。
 function pruneNow(): void {
@@ -180,11 +252,95 @@ pruneTimer.unref?.();
 
 // 内部控制口（面板用）：仅回环、必须带 token，缺 token 即不启动。
 // 面板改配置走这里：写 data/qq/config.json 并即时应用，不重启进程。
+const backfillLedger = resolve(repoRoot, "data", "qq", "backfill.jsonl");
+
+/** 机器人自己的 QQ 号：拼逐字记忆的会话键要用它（缺文件时退回 0 = 不写记忆）。 */
+function readSelfId(): number {
+  try {
+    const n = Number(readFileSync(resolve(repoRoot, "data", "qq", "bot-account.txt"), "utf-8").trim());
+    return Number.isInteger(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+const selfId = readSelfId();
+
+/** NapCat 日志来源：console 日志 + 最近两份文件日志（漏回检测的旁证）。 */
+function napcatLogFiles(): string[] {
+  const files = [resolve(repoRoot, "logs", "napcat.out.log")];
+  try {
+    const dir = resolve(repoRoot, "napcat-shell", "logs");
+    const names = readdirSync(dir)
+      .filter((n) => n.endsWith(".log"))
+      .sort()
+      .slice(-2);
+    for (const name of names) files.push(resolve(dir, name));
+  } catch {
+    /* 没有文件日志也能只靠 console 日志 */
+  }
+  return files;
+}
+
+const missedService = new MissedService({
+  adapter,
+  archive,
+  history,
+  selfId,
+  memoryDir,
+  logFiles: napcatLogFiles,
+  statePath: resolve(repoRoot, "data", "qq", "missed-state.json"),
+  log: (m) => console.log(m),
+});
+
 const control = startControlServer({
   adapter,
   port: Number(process.env.DAFEIYU_QQ_CONTROL_PORT ?? 8081),
   token: process.env.DAFEIYU_QQ_CONTROL_TOKEN,
   config: configStore,
+  send: (body) => {
+    const outcome = sendMessage(body, {
+      ownerQQ: configStore.get().ownerQQ,
+      sendAllowlist: () => configStore.get().sendAllowlist,
+      knownContacts: () => listKnownContacts(memoryDir, selfId),
+      // 记账由 backfill 负责，这里用裸发送避免重复写逐字记忆。
+      send: (to, text) => adapter.sendPrivate(to, text, { record: false }),
+      archive,
+      history,
+      selfId,
+      ledger: backfillLedger,
+      log: (m) => console.log(m),
+    });
+    if (outcome.error) {
+      const status = outcome.error.startsWith("收件人不在允许名单") ? 403 : 400;
+      return { status, payload: { ok: false, error: outcome.error } };
+    }
+    return {
+      status: 200,
+      payload: {
+        ok: outcome.ok,
+        deduped: outcome.deduped,
+        deliveryId: outcome.deliveryId,
+        results: outcome.results,
+        renderedChars: outcome.renderedChars,
+      },
+    };
+  },
+  missed: (hours) => ({
+    status: 200,
+    payload: {
+      ok: true,
+      hours,
+      items: missedService.list(hours).map((i) => ({
+        uid: i.uid,
+        text: i.text,
+        at: new Date(i.at).toISOString(),
+      })),
+    },
+  }),
+  answerMissed: async (limit) => {
+    const result = await missedService.answer(limit);
+    return { status: 200, payload: { ok: true, ...result } };
+  },
   applyConfig: (next: QqConfig) => {
     adapter.applyConfig(next);
     applyPushBridge(next);
@@ -197,13 +353,55 @@ const control = startControlServer({
     const push = biliRecipients(next);
     console.log(
       `[dafeiyu-qq] 运行时配置已应用：主人=${next.ownerQQ} 群白名单=${next.groups.join(",") || "无"}` +
-        ` 推送=${push.join("/") || "关闭"} 回放=${next.historyMaxMessages} 条`,
+        ` 推送=${push.join("/") || "关闭"} 回放=${next.historyMaxMessages} 条` +
+        ` 单轮上限=${Math.round(next.agentTimeoutMs / 60_000)} 分钟`,
     );
   },
 });
 
+// 漏回补答：**每次启动后只扫一次**，而且只扫「上次进程停止 → 本次启动」这段（不做定时扫描、不做全量扫描）。
+// 窗口取上次心跳时间 lastAliveAt（没有就用 30 分钟前），并限制最长 6 小时；每轮最多 2 条、
+// 同一人 1 小时最多 1 条、两条间隔 20s。DAFEIYU_QQ_AUTO_MISSED=0 可关闭。
+if (!/^(0|off|false|no)$/i.test(String(process.env.DAFEIYU_QQ_AUTO_MISSED ?? "").trim())) {
+  // 先读心跳再开始打点，否则窗口会被自己覆盖成「现在」。
+  const lastAliveAt = missedService.lastAlive();
+  const heartbeat = setInterval(() => missedService.touchAlive(), 60_000);
+  heartbeat.unref?.();
+
+  let attempts = 0;
+  const startupScan = () => {
+    attempts += 1;
+    if (!adapter.isOnline()) {
+      if (attempts < 20) {
+        const retry = setTimeout(startupScan, 15_000);
+        retry.unref?.();
+      }
+      return;
+    }
+    const now = Date.now();
+    const sinceRaw = lastAliveAt ?? now - STARTUP_LOOKBACK_MS;
+    const since = Math.max(sinceRaw, now - STARTUP_MAX_WINDOW_MS);
+    void missedService
+      .answer(2, { since })
+      .then((r) => {
+        console.log(
+          `[dafeiyu-qq] 启动后漏回补答：补 ${r.answered} 条（跳过 ${r.skipped} 条；` +
+            `窗口 ${new Date(since).toLocaleString()} → 现在）`,
+        );
+      })
+      .catch((err) => console.error("[dafeiyu-qq] 启动后漏回补答失败：", err));
+  };
+  const startupTimer = setTimeout(startupScan, 60_000);
+  startupTimer.unref?.();
+  console.log(
+    "[dafeiyu-qq] 漏回补答：每次启动后只扫一次（窗口=上次停止→本次启动，最长 6 小时，最多 2 条）",
+  );
+}
+
 process.on("SIGINT", () => {
   clearInterval(pruneTimer);
+  clearInterval(scheduleTimer);
+  clearInterval(greeterTimer);
   adapter.close();
   reporter?.stop();
   control?.server.close();

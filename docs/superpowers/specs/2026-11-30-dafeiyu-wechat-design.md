@@ -20,7 +20,7 @@
 | 必须覆盖群聊 | 官方 Bot 通道不支持群，是硬性排除项（见 §3） |
 | 必须能区分主人/非主人 | 沿用 QQ 侧 `QqAgent` 双实例 + 两套 overlay 的既定模式 |
 | 后续要按群二次开发 | 必须有「群级插件注册表」，不能把逻辑写死在 adapter 里 |
-| 要为控制面板留接口 | 只按 `/internal/*` + `X-Control-Token` 惯例预留，面板包零改动 |
+| 要为控制面板留接口 | 控制口沿用 `/internal/*` + `X-Control-Token` 惯例；面板侧新增 `routes/wechat.ts` 同构代理（见 §14） |
 | 不能引入封号级别的技术手段 | 不 Hook、不注入 DLL、不模拟协议，只做 UI 自动化 |
 | 可逆 | `DAFEIYU_WECHAT=0` 一行关停；sidecar 独立进程 |
 
@@ -46,10 +46,10 @@
 
 | 项 | 实测结果 | 采集方式 |
 | --- | --- | --- |
-| 机器人登录号 | `wxid_bot0001`（昵称 骆谨旸） | `WeChatDB().get_self_info()` |
+| 机器人登录号 | `wxid_bot0001`（昵称 谨旸） | `WeChatDB().get_self_info()` |
 | 主人微信号 | `abcd10001` → 解析为 `wxid_owner0001`（备注「主」） | `WeChatDB().search_contact()` |
 | 数据目录 | `E:\xwechat_files\wxid_bot0001_e8c9` | `db.list_accounts()` |
-| 群 ID 形态 | `10891199287@chatroom` | `get_sessions()` |
+| 群 ID 形态 | `12345678901@chatroom` | `get_sessions()` |
 | 群消息正文 | 带 `wxid_xxx:\n` 前缀（发送者 wxid 也在 `sender_username` 单列） | `get_messages()` |
 | 发送可用性 | filehelper 收到测试消息，DB 复核一致 | 实跑 |
 | 主窗口 | 标题「微信」，`Qt51514QWindowIcon` 空壳，需热激活 | `wechatauto.accessibility` + 实跑 |
@@ -147,7 +147,7 @@ Node 适配器 ──(DSH ask)──> 主人实例 (完整工具) / 访客实例
 | 群消息前缀污染 | 低 | `content` 带 `wxid:\n` | 正则剥离 + 优先用 `sender_username` |
 | 控制口越权 | 高 | 本地其他进程调用 | 只绑回环 + `X-Control-Token`（`timingSafeEqual`）+ 缺 token 不启 |
 | sidecar 被恶意调用 | 中 | 任何本地进程可访问 8082 | 独立 `X-Sidecar-Token`，与 Node 共享密钥 |
-| 面板耦合 | 低 | 面板需要新接口 | 只按既有惯例预留 `/internal/*`，面板包零改动 |
+| 面板耦合 | 低 | 面板需要新增微信读写路由 | 面板只做代理 + 字段白名单 + 审计，不持有配置真源；缺控制口令牌时如实回 `configured:false` |
 
 ### 7.3 产品风险
 
@@ -188,7 +188,7 @@ export interface RedPacketHook {
 - 明确注释：本期不实现「抢」，只保证「能感知到」。
 - 若未来实现，必须单独评审风控（抢红包属于高频资金操作，风险等级远高于聊天）。
 
-### 8.3 控制面板接口（预留，不改面板）
+### 8.3 控制面板接口（已接入，见 §14）
 
 已有/新增路由全部遵循 QQ 侧惯例：
 
@@ -202,7 +202,7 @@ export interface RedPacketHook {
 | `/internal/config` | GET/POST | 白名单 patch |
 | `/internal/reload` | POST | 重载配置 |
 
-面板侧未来只需新增 `routes/wechat.ts` 代理到 `127.0.0.1:8083`，与现有 `routes/qq.ts` 同构。
+面板侧新增 `packages/dafeiyu-panel/src/routes/wechat.ts`，代理到 `127.0.0.1:8083`，与 `routes/qq.ts` / `routes/account.ts` 同构；具体路由、校验与审计见 §14。
 
 ## 9. 本期不包含
 
@@ -210,7 +210,7 @@ export interface RedPacketHook {
 - 朋友圈、视频号、公众号消息
 - 语音消息转写、视频消息处理
 - 多账号 / 多开微信
-- 面板前端页面
+- 面板上的微信群聊管理页 / 插件开关页（本期只做总览卡与账号页配置卡，见 §14）
 - Hook / DLL 注入 / 协议模拟
 - 官方 iLink Bot 通道（不支持群聊，已排除）
 
@@ -225,7 +225,7 @@ export interface RedPacketHook {
 | A5 | 群限流生效 | 60s 内第 3 次触发被丢弃并留日志 |
 | A6 | 控制口安全 | 无 token/错 token → 401；`send-private` 他人 → 403 |
 | A7 | 撤销开关 | `DAFEIYU_WECHAT=0` 后 sidecar 与 Node 均不再收发 |
-| A8 | 不碰面板 | `packages/dafeiyu-panel` `git status` 无改动 |
+| A8 | 面板接入 | 面板无 `DAFEIYU_WECHAT_CONTROL_TOKEN` 时 `GET /api/wechat/state` 回 `configured:false`；`POST /api/wechat/config` / `send-owner` 无 sudo 票 403，写入落 `wechat.config.update` 审计 |
 | A9 | 红包钩子 | 构造红包消息 → 钩子被调用（默认为空实现） |
 | A10 | 群插件 | 启用 `echo` 后仅目标群响应 |
 
@@ -240,7 +240,7 @@ export interface RedPacketHook {
 
 ## 12. 实机验收记录（2026-11-30）
 
-环境：微信 4.x；机器人 `wxid_bot0001`（骆谨旸），主人 `wxid_owner0001`（abcd10001）。
+环境：微信 4.x；机器人 `wxid_bot0001`（谨旸），主人 `wxid_owner0001`（abcd10001）。
 
 ### 12.1 私聊全链路（已通过）
 
@@ -263,6 +263,120 @@ export interface RedPacketHook {
 
 ### 12.3 群聊实测与封停
 
-- 群 `10891199287@chatroom` 一次 `POST /send-group`（`at:[]`、`verify:false`）返回 `{ok:true}`、耗时 6.2s，但随后数据库出现 `revokemsg`（「你撤回了一条消息」），即消息发出后被撤回。
+- 群 `12345678901@chatroom` 一次 `POST /send-group`（`at:[]`、`verify:false`）返回 `{ok:true}`、耗时 6.2s，但随后数据库出现 `revokemsg`（「你撤回了一条消息」），即消息发出后被撤回。
 - 用户随后要求**停止一切群聊实测**，只允许对主人 `abcd10001` 私聊验证。因此验收项 A3/A4/A5 的真实群验证**未执行**，当前仅有适配器单测覆盖（群白名单、前缀/@ 触发、60s/2 条限流、红包只识别不抢、插件接管）。
 - 后续动作：由用户指定测试群后再验收 A3–A5；同时排查发送延迟、`@` 行为与群发频率对撤回的影响。
+
+## 13. 表情包与一键启动器（2026-11-30 增补）
+
+### 13.1 表情包（仅私聊）
+
+复用 QQ 侧已验证的 nekowhale 方案，不新增依赖：
+
+- 内核：`packages/dafeiyu-wechat/src/nekowhale/`（从 QQ 包整目录复制，`StickerKit` 零第三方依赖）。
+- 数据：与 QQ 共用 `data/nekowhale`（已同步 `manifest.json` / `packs/` / `byhash/`），默认懒下载。
+- 入口：`src/sticker.ts` 的 `StickerService`，实现 `StickerPort`（`searchTheme` / `pick` / `ensureFile` / `parseReply` / `random` / `emotions`）。
+- 入站方向：`detectEmojiRequest(text)` 命中「发个/来个/…表情包」时**直接发图**，不惊动 Agent。
+
+发送路线（`src/adapter.ts`）：
+
+1. Agent 回复里出现 `[sticker:情绪词或表情名]` → `parseReply` 拆成 `text` / `sticker` 段；
+2. `sticker` 段 → `ensureFile` 取本地 GIF → sidecar `POST /send-image` → `WeChatGUI.send_image`（剪贴板粘贴路线，微信自动作为图片消息插入）；
+3. 任一步失败 → 降级为文字占位 `[表情包:xxx]`，不阻断整条回复。
+
+sidecar 侧安全约束（`wechat_sidecar.py`）：
+
+- `/send-image` 仅接受仓库 `data/` 目录下的文件：后缀白名单 `gif/png/jpg/jpeg/webp/bmp`、`os.path.commonpath` 校验、大小 0 < size ≤ 8MB，任一不过直接 `ValueError`。
+- 路径不合法 → 400，不会落到微信窗口层。
+
+群聊隔离（三重）：
+
+- `segmentReply` 仅在 `scene === "private"` 时解析表情标记，群聊一律剥标记走纯文字；
+- `sendSticker` 对 `scene === "group"` 直接返回 `群聊暂未开放表情包`；
+- Agent 提示词里的 `STICKER_INSTRUCTIONS` 只在私聊任务中追加。
+
+### 13.2 一键启动器
+
+`dafeiyu.ps1` 从 5 步扩为 7 步，微信纳入生命周期管理：
+
+| 变更 | 内容 |
+| --- | --- |
+| 端口表 | `$Ports` 增加 `8082`（sidecar）、`8083`（Node 控制口），停止时按端口回收进程 |
+| 令牌 | `Get-WeChatToken` 生成/读取 `data/wechat/control-token.txt`，注入 `DAFEIYU_WECHAT_SIDECAR_TOKEN` 与 `DAFEIYU_WECHAT_CONTROL_TOKEN`（两进程共用同一个值） |
+| 启动 | `[5/7]` sidecar（`$Py wechat_sidecar.py`）、`[6/7]` 适配器（`npm start`）；Python 找不到时只跳过微信，不影响 QQ / 面板 |
+| Python | 默认 `D:\Python\Python313\python.exe`，缺失时回退 PATH 上的 `python.exe` |
+| 自检 | `Invoke-Check` 增加 `微信sidecar 8082` 与 `微信适配器 8083`（带 `X-Control-Token` 请求 `/internal/health`），结论按 8 个端口统计 |
+| 快捷方式 | 桌面仍为 5 个图标；「启动」与开机自启会连带拉起微信通道 |
+
+冒烟结果：`Parser::ParseFile` 无语法错误；`-Action check` 在本机正确识别 6 个已运行服务与 2 个未启动的微信端口。
+
+### 13.3 质量门
+
+- `npx tsc --noEmit`：exit 0
+- `npx vitest run`：47 passed（新增 4 条表情用例：拆段发送、失败降级、直发不惊动 Agent、群聊剥标记）
+- `py_compile wechat_sidecar.py`：exit 0
+
+### 13.4 本期仍未做
+
+- 入站表情包识别（用户发来的表情不解析，只当普通消息）；
+- 表情包模板合成（`@napi-rs/canvas` 未安装，`templates()` 为 stub）；
+- 群聊一切表情包能力（保持关闭）。
+
+## 14. 控制面板接入（2026-11-30 增补 W7）
+
+面板只做「代理 + 字段白名单 + 审计 + 展示」，不持有微信配置真源（真源仍是微信进程的 `data/wechat/config.json`）。
+
+### 14.1 回环目标
+
+`packages/dafeiyu-panel/src/loopback.ts` 的 `LoopbackTarget` 增加 `wechat` → `http://127.0.0.1:8083`。仍是硬编码白名单：调用方只能传目标名，不能传 URL。
+
+### 14.2 路由与闸位
+
+| 面板路由 | 方法 | 上游 | 闸位 |
+| --- | --- | --- | --- |
+| `/api/wechat/state` | GET | `GET /internal/state` | 令牌或会话 |
+| `/api/wechat/config` | GET | `GET /internal/config` | 令牌或会话 |
+| `/api/wechat/config` | POST | `POST /internal/config` | 令牌或会话 + sudo 票 |
+| `/api/wechat/send-owner` | POST | `POST /internal/send-private` | 令牌或会话 + sudo 票 |
+
+上游一律带 `X-Control-Token`（值取面板环境的 `DAFEIYU_WECHAT_CONTROL_TOKEN`）。
+
+### 14.3 写面校验（`src/routes/wechat.ts`）
+
+- 字段白名单 `WECHAT_CONFIG_FIELDS` 八项：`enabled` / `ownerWxid` / `ownerAlias` / `groups` / `groupTriggers` / `groupReplyWindowMs` / `groupReplyMax` / `historyMaxMessages`；端口与其它键一律 400。
+- `groups` **允许空数组**（= 不响应任何群，本期默认）；`groupTriggers` **不允许空数组**（微信侧会回落内置默认值，面板这层直接拒，免得「改了没生效」）。
+- 群 id 形态 `^[A-Za-z0-9_-]+(@chatroom)?$`，最多 50 个，去重后透传。
+- 数值上限与微信侧一致：窗口 1 000–600 000 ms、窗口内回复 1–20、历史 1–50、触发词 ≤10（每条 ≤20 字）。
+- 写入顺序：先 `GET /internal/config` 取 before → 再 `POST` 合并 patch；patch 为空 400。
+
+### 14.4 受控动作：给主人发私聊
+
+- 请求体只接受 `text`（≤2 000 字），出现其它字段（含收件人）一律 400。
+- 收件人由面板从 `/internal/state` 的 `ownerWxid` 推导；等于占位值 `wxid_owner0001` 或状态读不到 → **不发送**，只回 `ok:false` 与中文原因。
+- 与 QQ 的 C7 同构：请求体永远无法指定收件人。
+
+### 14.5 审计
+
+| action | target | before / after | result |
+| --- | --- | --- | --- |
+| `wechat.config.update` | `wechat:/internal/config` | before = 改前完整 config；after = `{patch, config}` | `ok` / `reachable=… upstream=…` |
+| `wechat.send-owner` | `wechat:/internal/send-private` | 无 | `ok` / `owner-unknown` / `reachable=…` |
+
+### 14.6 前端
+
+- **总览页**：第 4 张卡「微信」——连接状态、自己（昵称 + wxid）、主人、监听线程、自动回复、受限回复、群白名单数、插件列表、人设来源。参与顶部 verdict：未配置 → 警告；配了但连不上 → 问题；可达但离线 → 警告。「更新于」取面板 / QQ / 微信 / B 站里最新的一次。
+- **账号页**：「微信通道配置」卡——总开关、主人 wxid、主人别名、群白名单、群触发前缀、限流窗口 / 条数、历史回放条数；底部展示「当前（before）」；保存走 `ConfirmButton` 二次确认 + 二次密码，只提交 diff。群白名单一栏明确提示「当前群聊按你的要求保持关闭，请留空」。
+
+### 14.7 缺配置语义
+
+面板环境没有 `DAFEIYU_WECHAT_CONTROL_TOKEN` 时，四个路由都回 200 + `{ok:false, configured:false, error:"…"}`，**不发任何请求**；前端按「未配置」渲染为警告，不当成故障，也不伪造在线。
+
+### 14.8 质量门
+
+- `npx tsc --noEmit`（面板根目录与 `web/`）：exit 0
+- `npx vitest run`：184 passed（新增 `test/wechat.test.ts` 10 条；`test/loopback.test.ts` 改为五个目标）
+
+### 14.9 本轮未做
+
+- 面板不提供群聊管理页、插件开关、抢红包配置；
+- 面板不代理 sidecar（8082），表情包路径不经面板。

@@ -396,9 +396,14 @@ export class StickerKit {
     let last = 0
     for (const m of text.matchAll(MARK)) {
       const s = await this.pick(m[1])
-      if (!s) continue
       if (m.index! > last) out.push({ type: 'text', text: text.slice(last, m.index) })
-      out.push({ type: 'sticker', ref: m[1], sticker: s })
+      if (s) {
+        out.push({ type: 'sticker', ref: m[1], sticker: s })
+      } else {
+        // 解析不出来就别把标记留在正文里。以前这里是 `continue` 且不推进 last，
+        // 标记会被后面的文本段原样带出去（QQ 里看到 [sticker:思考] 字面文本的根因之一）。
+        this.log(`sticker 标记未命中，已丢弃：${m[1]}`, 'warn')
+      }
       last = m.index! + m[0].length
     }
     if (last < text.length) out.push({ type: 'text', text: text.slice(last) })

@@ -1,22 +1,24 @@
 /**
  * 回环子请求（设计 §5 出站控制 / C14）。
  *
- * 只允许访问四个硬编码目标，不接受任何外部传入的 host/URL：
- *   - dsh   ：B 站值班插件 HTTP API（127.0.0.1:3080，回环访问零 token）
- *   - qq    ：QQ 进程内部控制口（127.0.0.1:8081，需 control token）
- *   - napcat：NapCat WebUI API（127.0.0.1:6099，需 WebUI 令牌换 Credential）
- *   - router：模型路由代理（127.0.0.1:8787，仅供人设提案调模型，设计 §9 R-7）
+ * 只允许访问五个硬编码目标，不接受任何外部传入的 host/URL：
+ *   - dsh    ：B 站值班插件 HTTP API（127.0.0.1:3080，回环访问零 token）
+ *   - qq     ：QQ 进程内部控制口（127.0.0.1:8081，需 control token）
+ *   - napcat ：NapCat WebUI API（127.0.0.1:6099，需 WebUI 令牌换 Credential）
+ *   - router ：模型路由代理（127.0.0.1:8787，仅供人设提案调模型，设计 §9 R-7）
+ *   - wechat ：微信通道内部控制口（127.0.0.1:8083，需 control token）
  *
  * 统一 5s 超时 + 1 MiB 响应上限，超限或非白名单一律抛错。
  */
 
-export type LoopbackTarget = "dsh" | "qq" | "napcat" | "router";
+export type LoopbackTarget = "dsh" | "qq" | "napcat" | "router" | "wechat";
 
 export const LOOPBACK_BASE: Record<LoopbackTarget, string> = {
   dsh: "http://127.0.0.1:3080",
   qq: "http://127.0.0.1:8081",
   napcat: "http://127.0.0.1:6099",
   router: "http://127.0.0.1:8787",
+  wechat: "http://127.0.0.1:8083",
 };
 
 export const LOOPBACK_TIMEOUT_MS = 5_000;
@@ -43,7 +45,7 @@ export interface LoopbackInit {
 
 function assertTarget(target: string): asserts target is LoopbackTarget {
   if (!(target in LOOPBACK_BASE)) {
-    throw new Error(`回环目标 ${target} 不在白名单（只允许 dsh / qq / napcat / router）`);
+    throw new Error(`回环目标 ${target} 不在白名单（只允许 dsh / qq / napcat / router / wechat）`);
   }
 }
 

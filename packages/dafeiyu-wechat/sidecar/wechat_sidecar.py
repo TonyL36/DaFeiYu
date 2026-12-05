@@ -34,6 +34,7 @@ sidecar 只回传微信库里读到的原始事实。
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import hmac
 import json
 import os
@@ -60,6 +61,12 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "0.0.0.0")
 MAX_BODY_BYTES = 64 * 1024
 MAX_TEXT_CHARS = 4000
 SEND_RETRY_HINT = ("消息已操作发送", "已尝试发送", "@消息已操作发送")
+
+# 图片发送（表情包/本地图片）：只允许发送仓库 data 目录下的图片，拒绝任意路径。
+# sidecar 位于 <repo>/packages/dafeiyu-wechat/sidecar/wechat_sidecar.py。
+DATA_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "data"))
+ALLOWED_IMAGE_EXT = (".gif", ".png", ".jpg", ".jpeg", ".webp", ".bmp")
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
 GROUP_NICK_TTL = 60.0
 # 与 wechatauto 的微信窗口操作假设一致（实测 1180x980 宽布局最稳）
 WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H = 80, 40, 1180, 980
@@ -86,6 +93,26 @@ _listener_lock = threading.Lock()
 
 _group_nick_cache: Dict[str, Tuple[float, Dict[str, str]]] = {}
 _group_nick_lock = threading.Lock()
+
+# 待发队列：推送给 Node 失败（8083 拒连 / 5xx）时先把消息落盘，
+# 绝不让异常冒泡到 Listener —— 回调抛错会被 Listener 耗尽重试后**推进水位**，
+# 那条消息就永久消失了（历史事故：12 条 dropped + ConnectionRefused）。
+PENDING_PATH = os.path.join(DATA_ROOT, "wechat", "pending_ingest.json")
+PENDING_MAX = 500
+_pending_lock = threading.Lock()
+_pending: List[Dict[str, Any]] = []
+_pending_wakeup = threading.Event()
+_pending_thread: Optional[threading.Thread] = None
+_dropped_count = 0
+_last_ingest_error = ""
+
+# 看图：图片消息在推送前解密落盘，Node 侧读文件转 base64 交给视觉模型。
+# 只读本机已有的三档副本，不驱动界面；任何失败都只记日志，不能连累消息送达。
+IMAGE_DIR = os.path.join(DATA_ROOT, "wechat", "images")
+IMAGE_MESSAGE_TYPES = ("图片",)
+_media: Any = None
+_media_error = ""
+_media_lock = threading.Lock()
 
 
 def log(message: str) -> None:
@@ -147,8 +174,84 @@ def get_db(block: bool = True) -> Any:
     return _db
 
 
+def _process_name_of_pid(pid: int) -> str:
+    """返回 pid 对应可执行文件名（小写），失败返回空串。用于「按进程名找窗口」。"""
+    if not pid:
+        return ""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
+        return os.path.basename(buf.value).lower() if ok else ""
+    except Exception:  # noqa: BLE001
+        return ""
+    finally:
+        ctypes.windll.kernel32.CloseHandle(h)
+
+
+def _find_wechat_main_hwnd_any() -> int:
+    """遍历所有顶层窗口找微信主窗口（**不要求可见**）。
+
+    用于窗口被最小化到托盘（隐藏）时：wechatauto 的 `_find_main_window` 只认
+    `IsWindowVisible` 的窗口，会定位失败；这里按「类名含 QWindowIcon + 进程名
+    weixin.exe + 标题含微信 + 尺寸够大」找，隐藏也能找到，随后由调用方还原。
+    排除托盘（WxTrayIconMessageWindow）与工具（ToolSaveBits）两类 Qt 子窗口。
+    """
+    u = ctypes.windll.user32
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    candidates: List[Tuple[int, int]] = []
+
+    def _cb(hwnd, _lp):
+        cls = ctypes.create_unicode_buffer(256)
+        u.GetClassNameW(hwnd, cls, 256)
+        cn = cls.value
+        if not cn.startswith("Qt"):
+            return True
+        if "QWindowIcon" not in cn:
+            return True
+        if "Tray" in cn or "Tool" in cn:
+            return True
+        title = ctypes.create_unicode_buffer(256)
+        u.GetWindowTextW(hwnd, title, 256)
+        if "微信" not in title.value and "Weixin" not in title.value and "WeChat" not in title.value:
+            return True
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if _process_name_of_pid(pid.value) != "weixin.exe":
+            return True
+        rr = wintypes.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(rr))
+        w = rr.right - rr.left
+        h = rr.bottom - rr.top
+        if w < 400 or h < 400:
+            return True
+        candidates.append((w * h, int(hwnd)))
+        return True
+
+    u.EnumWindows(WNDENUMPROC(_cb), 0)
+    if not candidates:
+        return 0
+    candidates.sort(reverse=True)
+    return candidates[0][1]
+
+
+def _restore_wechat_window(hwnd: int) -> None:
+    """还原最小化/隐藏的微信窗口：SW_RESTORE + 置前。"""
+    u = ctypes.windll.user32
+    u.ShowWindow(hwnd, 9)  # SW_RESTORE
+    u.SetForegroundWindow(hwnd)
+
+
 def get_gui() -> Any:
-    """取全局 WeChatGUI（内部已做过窗口定位/布局校准缓存）。调用方必须持有 _gui_lock。"""
+    """取全局 WeChatGUI（内部已做过窗口定位/布局校准缓存）。调用方必须持有 _gui_lock。
+
+    窗口被最小化到托盘（隐藏）时，wechatauto 初始化会「未找到微信主窗口」——
+    这里补一手：自己按类名/进程名找隐藏窗口 → 还原 → 用 hwnd 直接构造。
+    """
     global _gui, _gui_error
     if _gui is not None:
         try:
@@ -166,6 +269,17 @@ def get_gui() -> Any:
         _gui_error = ""
         log("GUI 就绪：hwnd=%s" % getattr(_gui, "main_hwnd", "?"))
     except Exception as exc:  # noqa: BLE001
+        hwnd = _find_wechat_main_hwnd_any()
+        if hwnd:
+            try:
+                _restore_wechat_window(hwnd)
+                time.sleep(0.6)
+                _gui = WeChatGUI(hwnd=hwnd, calibrate=False)
+                _gui_error = ""
+                log("GUI 就绪（还原隐藏窗口后重挂）：hwnd=%s" % hwnd)
+                return _gui
+            except Exception as exc2:  # noqa: BLE001
+                log("还原隐藏窗口后仍初始化失败：%s: %s" % (type(exc2).__name__, exc2))
         _gui = None
         _gui_error = "%s: %s" % (type(exc).__name__, exc)
         raise
@@ -274,11 +388,25 @@ def _map_response(resp: Any, elapsed_ms: int) -> Dict[str, Any]:
     return {"ok": False, "reason": message or "发送失败", "elapsedMs": elapsed_ms}
 
 
+def _ensure_send_visible(gui: Any) -> None:
+    """发送前置：还原最小化窗口 + 置前 + 最小化遮挡窗口。
+
+    这是「微信最小化/被遮挡时发不出去」的根因修复：以前 send 直接点窗口，
+    窗口还最小化着就找不到输入框。失败只记日志、不阻断发送（发送失败由
+    `_map_response` 捕获，前置失败不该比「尝试发送」更致命）。
+    """
+    try:
+        gui.ensure_visible()
+    except Exception as exc:  # noqa: BLE001
+        log("发送前置 ensure_visible 失败（继续尝试发送）：%s" % exc)
+
+
 def send_private(to: str, text: str, exact: bool = False, verify: bool = False) -> Dict[str, Any]:
     t0 = time.time()
     with _gui_lock:
         com_init()
         gui = get_gui()
+        _ensure_send_visible(gui)
         try:
             db = get_db(block=False)
         except Exception:  # noqa: BLE001 - 取名失败不阻断发送
@@ -294,28 +422,123 @@ def send_private(to: str, text: str, exact: bool = False, verify: bool = False) 
     return _map_response(resp, int((time.time() - t0) * 1000))
 
 
-def send_group(group: str, text: str, at: Optional[List[str]], verify: bool = False) -> Dict[str, Any]:
+def send_group(group: str, text: str, at: Optional[List[str]] = None, verify: bool = False,
+               quote: Optional[str] = None, quote_nickname: Optional[str] = None) -> Dict[str, Any]:
     t0 = time.time()
     with _gui_lock:
         com_init()
         gui = get_gui()
+        _ensure_send_visible(gui)
         try:
             db = get_db(block=False)
         except Exception:  # noqa: BLE001
             db = _db
         who = display_name(db, group) if db is not None else group
+
+        def _finish(resp: Any) -> Dict[str, Any]:
+            return _map_response(resp, int((time.time() - t0) * 1000))
+
+        # 引用回复（逐层降级，绝不主动引用「最近一条」以免引错人）：
+        # ① 按「姓名」引用；② 换「姓名：xx」；③ 按「作者昵称（气泡头）」引用；④ 纯文本兜底。
+        if quote:
+            resp = gui.quote_msg(text, who=who, target_text=quote, verify=verify)
+            mapped = _finish(resp)
+            if not mapped.get("ok"):
+                log("引用姓名失败（%s），换「姓名：xx」再试" % (mapped.get("reason") or ""))
+                resp2 = gui.quote_msg(text, who=who, target_text="姓名：" + quote, verify=verify)
+                mapped2 = _finish(resp2)
+                if mapped2.get("ok"):
+                    mapped = mapped2
+                elif quote_nickname:
+                    log("引用「姓名：xx」也失败（%s），改按作者昵称「%s」引用" % (mapped2.get("reason") or "", quote_nickname))
+                    resp3 = gui.quote_msg(text, who=who, target_text=quote_nickname, verify=verify)
+                    mapped3 = _finish(resp3)
+                    if mapped3.get("ok"):
+                        mapped = mapped3
+                    else:
+                        log("按昵称引用也失败（%s），降级纯文本" % (mapped3.get("reason") or ""))
+                        mapped = _finish(gui.send_msg(text, who=who, verify=verify))
+                else:
+                    log("引用「姓名：xx」也失败（%s），无昵称兜底，降级纯文本" % (mapped2.get("reason") or ""))
+                    mapped = _finish(gui.send_msg(text, who=who, verify=verify))
+            return mapped
+
         members = [m for m in (at or []) if isinstance(m, str) and m.strip()]
-        if len(members) > 1:
-            log("一次只支持 @ 一个成员，已忽略其余 %d 个" % (len(members) - 1))
         if members:
+            if len(members) > 1:
+                log("一次只支持 @ 一个成员，已忽略其余 %d 个" % (len(members) - 1))
             resp = gui.at_member(members[0].strip(), text, who=who, verify=verify)
-        else:
-            resp = gui.send_msg(text, who=who, verify=verify)
+            mapped = _finish(resp)
+            if not mapped.get("ok"):
+                log("@ 回复失败，降级纯文本：%s" % (mapped.get("reason") or ""))
+                mapped = _finish(gui.send_msg(text, who=who, verify=verify))
+            return mapped
+
+        return _finish(gui.send_msg(text, who=who, verify=verify))
+
+
+def _safe_image_path(path: str) -> str:
+    """校验图片路径：必须是 data 目录下、后缀白名单、大小合理的真实文件。"""
+    raw = (path or "").strip()
+    if not raw:
+        raise ValueError("缺少 path")
+    p = os.path.abspath(raw)
+    ext = os.path.splitext(p)[1].lower()
+    if ext not in ALLOWED_IMAGE_EXT:
+        raise ValueError("不支持的图片类型：%s（允许 %s）" % (ext or "无后缀", ", ".join(ALLOWED_IMAGE_EXT)))
+    try:
+        inside = os.path.commonpath([DATA_ROOT, p]) == DATA_ROOT
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError("只允许发送 data 目录下的图片")
+    if not os.path.isfile(p):
+        raise ValueError("图片不存在：%s" % p)
+    size = os.path.getsize(p)
+    if size <= 0:
+        raise ValueError("图片为空：%s" % p)
+    if size > MAX_IMAGE_BYTES:
+        raise ValueError("图片过大：%d 字节（上限 %d）" % (size, MAX_IMAGE_BYTES))
+    return p
+
+
+def send_image_private(to: str, path: str, exact: bool = False, verify: bool = False) -> Dict[str, Any]:
+    """发送本地图片（剪贴板粘贴路线，微信自动作为图片消息插入）。"""
+    image = _safe_image_path(path)
+    t0 = time.time()
+    with _gui_lock:
+        com_init()
+        gui = get_gui()
+        _ensure_send_visible(gui)
+        try:
+            db = get_db(block=False)
+        except Exception:  # noqa: BLE001 - 取名失败不阻断发送
+            db = _db
+        who = display_name(db, to) if db is not None else to
+        if exact and who and not who.endswith("@chatroom"):
+            try:
+                gui.open_chat(who, exact=True)
+            except Exception as exc:  # noqa: BLE001
+                log("open_chat(exact) 失败，继续直接发送：%s" % exc)
+        resp = gui.send_image(image, who=who, verify=verify)
     return _map_response(resp, int((time.time() - t0) * 1000))
 
 
-def prepare_window() -> Dict[str, Any]:
-    """置前台 + 固定宽布局 + UIA gate 热激活自愈。"""
+def prepare_window(
+    x: Optional[int] = None,
+    y: Optional[int] = None,
+    w: Optional[int] = None,
+    h: Optional[int] = None,
+) -> Dict[str, Any]:
+    """置前台 + 固定宽布局（位置尺寸可覆盖）+ UIA gate 热激活自愈。
+
+    `x/y/w/h` 省略时回落到内置默认（`WINDOW_X/Y/W/H`）。Node 控制口会把
+    `data/wechat/config.json` 里的窗口几何传进来，实现「面板可配置窗口位置」。
+    """
+    win_x = WINDOW_X if x is None else int(x)
+    win_y = WINDOW_Y if y is None else int(y)
+    win_w = WINDOW_W if w is None else int(w)
+    win_h = WINDOW_H if h is None else int(h)
     with _gui_lock:
         com_init()
         gui = get_gui()
@@ -324,9 +547,7 @@ def prepare_window() -> Dict[str, Any]:
         if hwnd:
             try:
                 moved = bool(
-                    ctypes.windll.user32.MoveWindow(
-                        hwnd, WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H, True
-                    )
+                    ctypes.windll.user32.MoveWindow(hwnd, win_x, win_y, win_w, win_h, True)
                 )
             except Exception as exc:  # noqa: BLE001
                 log("MoveWindow 失败：%s" % exc)
@@ -350,8 +571,37 @@ def prepare_window() -> Dict[str, Any]:
             "moved": moved,
             "visible": visible,
             "uiaWoken": woken,
-            "size": [WINDOW_W, WINDOW_H],
+            "rect": [win_x, win_y, win_w, win_h],
+            "size": [win_w, win_h],
         }
+
+
+def release_window() -> Dict[str, Any]:
+    """发送收尾：取消微信置顶 + 还原被我们最小化的遮挡窗口。
+
+    wechatauto 的 `ensure_visible()` 为了连续发送会把微信留在 TOPMOST，所以必须由
+    调用方在**整批发送结束后**显式收尾，否则微信会一直压在桌面上所有窗口之上——
+    这就是「窗口长时间显示/挡在最前面」的根因。Node 适配器在每条回复发完后调本路由。
+
+    同时清掉 `ensure_visible` 的 15 秒复用缓存：缓存以为窗口仍在前台，下次发送就不
+    会重新置前，而窗口其实已被别的窗口盖住，会导致 UIA 点击落空。
+    """
+    with _gui_lock:
+        com_init()
+        try:
+            gui = get_gui()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "restored": 0, "reason": "%s: %s" % (type(exc).__name__, exc)}
+        restored = 0
+        try:
+            restored = int(gui.release_foreground())
+        except Exception as exc:  # noqa: BLE001
+            log("release_foreground 失败：%s" % exc)
+        try:
+            gui._last_visible_ok = False
+        except Exception:  # noqa: BLE001 - 私有属性，取不到也不影响主流程
+            pass
+        return {"ok": True, "restored": restored}
 
 
 # ---------------------------------------------------------------------------
@@ -359,18 +609,28 @@ def prepare_window() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+class IngestRejected(Exception):
+    """Node 用 4xx 永久拒收了这条消息：重试没有意义，记录后直接丢弃。"""
+
+
 def _to_sidecar_message(db: Any, msg: Dict[str, Any]) -> Dict[str, Any]:
-    session = str(msg.get("username") or msg.get("session") or "")
-    sender = str(msg.get("sender_username") or "")
+    session = str(msg.get("username") or msg.get("session") or "").strip()
+    sender = str(msg.get("sender_username") or "").strip()
     content = msg.get("content")
     if not isinstance(content, str):
         content = "" if content is None else str(content)
+    sort_seq = int(msg.get("sort_seq") or 0)
+    # Node 侧契约要求 localId 是数字或字符串；库行没给就退回 sort_seq 合成一个稳定值，
+    # 免得整条消息因为一个 None 被 400 掉。
+    local_id = msg.get("local_id")
+    if local_id is None:
+        local_id = "%s#%s" % (session, sort_seq)
     return {
         "session": session,
-        "localId": msg.get("local_id"),
+        "localId": local_id,
         "shard": str(msg.get("shard") or ""),
-        "sortSeq": int(msg.get("sort_seq") or 0),
-        "type": str(msg.get("type") or ""),
+        "sortSeq": sort_seq,
+        "type": str(msg.get("type") or "").strip() or "未知",
         "senderWxid": sender,
         "senderName": sender_name(db, session, sender),
         "content": content,
@@ -378,8 +638,80 @@ def _to_sidecar_message(db: Any, msg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _get_media(db: Any) -> Any:
+    """懒加载 `MediaDownloader`；初始化失败就永久放弃（只影响看图，不影响文字）。"""
+    global _media, _media_error
+    if _media is not None:
+        return _media
+    if _media_error:
+        return None
+    with _media_lock:
+        if _media is not None:
+            return _media
+        try:
+            from wechatauto.media import MediaDownloader
+
+            os.makedirs(IMAGE_DIR, exist_ok=True)
+            _media = MediaDownloader(db, save_dir=IMAGE_DIR)
+            log("图片下载器就绪：%s" % IMAGE_DIR)
+        except Exception as exc:  # noqa: BLE001
+            _media_error = "%s: %s" % (type(exc).__name__, exc)
+            log("图片下载器初始化失败（看图暂不可用）：%s" % _media_error)
+        return _media
+
+
+def _attach_image_path(db: Any, payload: Dict[str, Any], msg: Dict[str, Any]) -> None:
+    """图片消息：解密落盘后把绝对路径挂到 `payload["imagePath"]`。
+
+    `tier="best"`（原图 > 压缩版 > 缩略图）只读本机已有的副本，不驱动界面下载。
+    只做私聊：群是公共面，本期不放开看图。失败只记日志——看图是锦上添花。
+    """
+    if payload["type"] not in IMAGE_MESSAGE_TYPES:
+        return
+    if payload["session"].endswith("@chatroom"):
+        return
+    local_id = msg.get("local_id")
+    if not isinstance(local_id, int):
+        return
+    if db is None:
+        return
+    media = _get_media(db)
+    if media is None:
+        return
+    try:
+        path = media.download_image(
+            payload["session"],
+            local_id,
+            save_dir=IMAGE_DIR,
+            tier="best",
+            shard=payload["shard"] or None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log(
+            "图片解密失败 %s#%s：%s: %s"
+            % (payload["session"], local_id, type(exc).__name__, exc)
+        )
+        return
+    if not path:
+        log("本机没有可用的图片副本，跳过看图 %s#%s" % (payload["session"], local_id))
+        return
+    payload["imagePath"] = os.path.abspath(path)
+
+
+def _unroutable(payload: Dict[str, Any]) -> bool:
+    """系统提示 / 撤回通知这类消息 real_sender_id=0，senderWxid 为空，
+    Node 无法归属发送者（只会回 400）。本地记一行就丢，不占用 Listener 的重试预算。"""
+    if payload["session"] and payload["senderWxid"]:
+        return False
+    log(
+        "跳过无法归属的消息（session=%r sender=%r type=%s seq=%s）"
+        % (payload["session"], payload["senderWxid"], payload["type"], payload["sortSeq"])
+    )
+    return True
+
+
 def _post_ingest(payload: Dict[str, Any]) -> None:
-    """推送失败必须抛异常：Listener 会重试且不推进水位。"""
+    """推送失败抛异常：5xx / 网络异常值得重试，4xx 是永久拒绝（IngestRejected）。"""
     url = CONTROL_URL + "/internal/ingest"
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -397,18 +729,181 @@ def _post_ingest(payload: Dict[str, Any]) -> None:
             if resp.status >= 300:
                 raise RuntimeError("Node 返回 %s" % resp.status)
     except urllib.error.HTTPError as exc:
-        raise RuntimeError("Node 拒绝消息：HTTP %s" % exc.code) from exc
+        reason = ""
+        try:
+            reason = exc.read().decode("utf-8", "replace").strip()
+        except Exception:  # noqa: BLE001 - 读不到响应体不影响判定
+            reason = ""
+        if 400 <= exc.code < 500:
+            raise IngestRejected("HTTP %s %s" % (exc.code, reason)) from exc
+        raise RuntimeError("Node 暂时不可用：HTTP %s" % exc.code) from exc
+
+
+def _pending_key(payload: Dict[str, Any]) -> str:
+    return "%s#%s" % (payload.get("session"), payload.get("localId"))
+
+
+def _load_pending() -> None:
+    """启动时读回上次没推出去的待发消息（进程重启也不丢）。"""
+    global _pending
+    try:
+        with open(PENDING_PATH, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except FileNotFoundError:
+        _pending = []
+        return
+    except Exception as exc:  # noqa: BLE001 - 队列文件坏了不该挡住启动
+        log("待发队列读取失败（按空队列继续）：%s" % exc)
+        _pending = []
+        return
+    items = [x for x in raw if isinstance(x, dict) and isinstance(x.get("payload"), dict)] if isinstance(raw, list) else []
+    with _pending_lock:
+        _pending = items
+    if items:
+        log("待发队列：从磁盘恢复 %d 条" % len(items))
+        _pending_wakeup.set()
+
+
+def _save_pending() -> None:
+    """落盘（调用方必须已持 _pending_lock）。写失败只记日志，内存队列仍然有效。"""
+    tmp = PENDING_PATH + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(PENDING_PATH), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(_pending, fh, ensure_ascii=False)
+        os.replace(tmp, PENDING_PATH)
+    except Exception as exc:  # noqa: BLE001
+        log("待发队列落盘失败：%s" % exc)
+
+
+def _enqueue_pending(payload: Dict[str, Any], reason: str) -> int:
+    """把推不出去的消息放进待发队列；返回当前积压条数。"""
+    global _dropped_count
+    key = _pending_key(payload)
+    with _pending_lock:
+        if any(_pending_key(item["payload"]) == key for item in _pending):
+            return len(_pending)
+        _pending.append({"payload": payload, "enqueuedAt": int(time.time() * 1000), "lastError": reason})
+        overflow = len(_pending) - PENDING_MAX
+        if overflow > 0:
+            del _pending[:overflow]
+            _dropped_count += overflow
+            log("待发队列超限（%d），丢弃最旧 %d 条" % (PENDING_MAX, overflow))
+        _save_pending()
+        depth = len(_pending)
+    _pending_wakeup.set()
+    return depth
+
+
+def _replay_loop() -> None:
+    """后台重放：Node 恢复后把积压按顺序推出去；只在前一条成功后推进。"""
+    global _dropped_count, _last_ingest_error
+    backoff = 2.0
+    while True:
+        _pending_wakeup.wait(timeout=10.0)
+        _pending_wakeup.clear()
+        with _pending_lock:
+            head = _pending[0] if _pending else None
+        if head is None:
+            backoff = 2.0
+            continue
+        payload = head["payload"]
+        try:
+            _post_ingest(payload)
+        except IngestRejected as exc:
+            with _pending_lock:
+                if _pending and _pending[0] is head:
+                    _pending.pop(0)
+                    _save_pending()
+                _dropped_count += 1
+            log("待发队列：Node 永久拒收，丢弃 %s：%s" % (_pending_key(payload), exc))
+            backoff = 2.0
+            continue
+        except Exception as exc:  # noqa: BLE001 - 网络层异常：退避后继续，绝不丢
+            _last_ingest_error = "%s: %s" % (type(exc).__name__, exc)
+            with _pending_lock:
+                if _pending and _pending[0] is head:
+                    head["attempts"] = int(head.get("attempts") or 0) + 1
+                    head["lastError"] = _last_ingest_error
+            log("待发队列：重放失败（%0.1fs 后重试）：%s" % (backoff, exc))
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 30.0)
+            _pending_wakeup.set()
+            continue
+        with _pending_lock:
+            if _pending and _pending[0] is head:
+                _pending.pop(0)
+                _save_pending()
+            depth = len(_pending)
+        _last_ingest_error = ""
+        backoff = 2.0
+        log("待发队列：重放成功 %s，剩余 %d 条" % (_pending_key(payload), depth))
+
+
+def _ensure_replay_thread() -> None:
+    global _pending_thread
+    with _pending_lock:
+        if _pending_thread is not None and _pending_thread.is_alive():
+            return
+        _pending_thread = threading.Thread(target=_replay_loop, name="wx-ingest-replay", daemon=True)
+        _pending_thread.start()
 
 
 def _on_new_message(msg: Dict[str, Any], _listener_obj: Any) -> None:
+    """Listener 回调：**任何情况下都不抛异常**。
+
+    抛出去会被 Listener 重试耗尽后推进水位，消息永久丢失；这里改成失败就入待发队列，
+    回调正常返回、水位照常推进，但消息仍在本地队列里等 Node 恢复后重放。
+    """
+    global _dropped_count
     try:
         db = get_db(block=False)
     except Exception:  # noqa: BLE001
         db = _db
     payload = _to_sidecar_message(db, msg)
+    _attach_image_path(db, payload, msg)
     if VERBOSE:
         log("新消息 %s#%s type=%s" % (payload["session"], payload["localId"], payload["type"]))
-    _post_ingest(payload)
+    if _unroutable(payload):
+        return
+    try:
+        _post_ingest(payload)
+    except IngestRejected as exc:
+        # Node 明确 4xx 拒收：重试没有意义，记一行就丢。
+        with _pending_lock:
+            _dropped_count += 1
+        log(
+            "Node 拒收消息（不重试）：%s payload=%s"
+            % (exc, json.dumps(payload, ensure_ascii=False))
+        )
+    except Exception as exc:  # noqa: BLE001 - 网络/5xx：入队重放，绝不丢消息
+        _ensure_replay_thread()
+        depth = _enqueue_pending(payload, "%s: %s" % (type(exc).__name__, exc))
+        log(
+            "推送失败，已入待发队列（积压 %d 条）：%s session=%s seq=%s"
+            % (depth, exc, payload["session"], payload["sortSeq"])
+        )
+
+
+def _probe_control() -> Tuple[bool, str]:
+    """起 Listener 之前先确认 Node 控制口可达。
+
+    反过来的顺序（先起 Listener 再等 Node）会让第一批消息直接撞 `ConnectionRefused`；
+    虽然现在有待发队列兜底，但能提前拦住就不该制造积压。
+    """
+    if not CONTROL_TOKEN:
+        return False, "缺少 DAFEIYU_WECHAT_CONTROL_TOKEN"
+    req = urllib.request.Request(
+        CONTROL_URL + "/internal/health",
+        method="GET",
+        headers={"x-control-token": CONTROL_TOKEN},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            resp.read()
+            return True, ""
+    except Exception as exc:  # noqa: BLE001
+        return False, "%s: %s" % (type(exc).__name__, exc)
 
 
 def listener_start() -> Dict[str, Any]:
@@ -418,6 +913,11 @@ def listener_start() -> Dict[str, Any]:
             return {"ok": True, "already": True}
         if not CONTROL_TOKEN:
             _listener_error = "缺少 DAFEIYU_WECHAT_CONTROL_TOKEN，无法推送消息到 Node"
+            return {"ok": False, "reason": _listener_error}
+        reachable, reason = _probe_control()
+        if not reachable:
+            _listener_error = "Node 控制口未就绪，拒绝启动 listener（避免推送失败积压）：%s" % reason
+            log(_listener_error)
             return {"ok": False, "reason": _listener_error}
         try:
             db = get_db()
@@ -556,12 +1056,24 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 self._json(200, self._send(body))
             elif path == "/send-group":
                 self._json(200, self._send_group(body))
+            elif path == "/send-image":
+                self._json(200, self._send_image(body))
             elif path == "/listener/start":
                 self._json(200, listener_start())
             elif path == "/listener/stop":
                 self._json(200, listener_stop())
             elif path == "/window/prepare":
-                self._json(200, prepare_window())
+                self._json(
+                    200,
+                    prepare_window(
+                        x=body.get("x"),
+                        y=body.get("y"),
+                        w=body.get("w"),
+                        h=body.get("h"),
+                    ),
+                )
+            elif path == "/window/release":
+                self._json(200, release_window())
             else:
                 self._json(404, {"ok": False, "reason": "未知路由 POST %s" % path})
         except ValueError as exc:
@@ -578,14 +1090,27 @@ class SidecarHandler(BaseHTTPRequestHandler):
     # ---- 处理器 ----
 
     def _health(self) -> Dict[str, Any]:
+        with _pending_lock:
+            pending_count = len(_pending)
         payload: Dict[str, Any] = {
             "ok": True,
             "dbReady": _db is not None,
             "guiReady": _gui is not None,
             "listenerRunning": _listener_running,
+            "pendingCount": pending_count,
+            "droppedCount": _dropped_count,
             "version": SIDECAR_VERSION,
             "uptimeSec": int(time.time() - STARTED_AT),
         }
+        # 微信客户端到底在不在跑：只枚举窗口（weixin.exe 的 Qt 主窗口），不初始化 UIA。
+        # 这条和 ok/dbReady 是两件事：客户端关掉后 sidecar 照样能读库、照样回 ok，
+        # 所以 Node 侧不能只凭「探针成功」就判在线，必须看这个进程级事实。
+        try:
+            payload["clientAlive"] = bool(_find_wechat_main_hwnd_any())
+        except Exception as exc:  # noqa: BLE001
+            payload["clientError"] = str(exc)
+        if _last_ingest_error:
+            payload["lastIngestError"] = _last_ingest_error
         if _db is not None:
             try:
                 payload["self"] = self_info(_db)
@@ -687,7 +1212,28 @@ class SidecarHandler(BaseHTTPRequestHandler):
         at = body.get("at")
         if at is not None and not isinstance(at, list):
             raise ValueError("at 必须是字符串数组")
-        return send_group(group, text, at, verify=bool(body.get("verify")))
+        quote = body.get("quote")
+        if quote is not None and not isinstance(quote, str):
+            raise ValueError("quote 必须是字符串")
+        quote_nickname = body.get("quote_nickname")
+        if quote_nickname is not None and not isinstance(quote_nickname, str):
+            raise ValueError("quote_nickname 必须是字符串")
+        return send_group(group, text, at, verify=bool(body.get("verify")), quote=quote,
+                          quote_nickname=quote_nickname)
+
+    def _send_image(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        to = str(body.get("to") or "").strip()
+        path = str(body.get("path") or "").strip()
+        if not to:
+            raise ValueError("缺少 to（好友 wxid 或会话显示名）")
+        if not path:
+            raise ValueError("缺少 path（本地图片路径）")
+        return send_image_private(
+            to,
+            path,
+            exact=bool(body.get("exact", True)),
+            verify=bool(body.get("verify")),
+        )
 
 
 def _int_of(q: Dict[str, List[str]], key: str, default: int, low: int, high: int) -> int:
@@ -716,6 +1262,8 @@ def main() -> int:
         return 2
 
     _patch_params()
+    _load_pending()
+    _ensure_replay_thread()
     threading.Thread(target=_warmup, name="wx-warmup", daemon=True).start()
 
     server = SidecarServer((HOST, PORT), SidecarHandler)

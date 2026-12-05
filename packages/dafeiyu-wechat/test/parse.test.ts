@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   isGroupSession,
+  isImageType,
   isRedPacketType,
   mentionsInText,
   messageIdOf,
@@ -14,7 +15,7 @@ describe("stripSenderPrefix", () => {
   });
 
   it("剥掉群消息的 username 前缀（纯数字）", () => {
-    expect(stripSenderPrefix("10891199287:\n收到")).toBe("收到");
+    expect(stripSenderPrefix("12345678901:\n收到")).toBe("收到");
   });
 
   it("不误伤 http 链接", () => {
@@ -30,22 +31,37 @@ describe("stripSenderPrefix", () => {
   });
 });
 
+describe("isImageType", () => {
+  it("图片消息归为图片", () => {
+    expect(isImageType("图片")).toBe(true);
+  });
+
+  it("动画表情不算图片（走原逻辑，不触发看图）", () => {
+    expect(isImageType("动画表情")).toBe(false);
+  });
+
+  it("文本 / 空值不算图片", () => {
+    expect(isImageType("文本")).toBe(false);
+    expect(isImageType("")).toBe(false);
+  });
+});
+
 describe("mentionsInText", () => {
   it("识别 @昵称（窄空格 U+2005）", () => {
-    expect(mentionsInText("@骆谨旸\u2005 在吗", ["骆谨旸"])).toBe(true);
+    expect(mentionsInText("@谨旸\u2005 在吗", ["谨旸"])).toBe(true);
   });
 
   it("识别全角＠", () => {
-    expect(mentionsInText("＠骆谨旸 在吗", ["骆谨旸"])).toBe(true);
+    expect(mentionsInText("＠谨旸 在吗", ["谨旸"])).toBe(true);
   });
 
   it("昵称列表为空时不误判", () => {
-    expect(mentionsInText("@骆谨旸", [])).toBe(false);
-    expect(mentionsInText("@骆谨旸", [undefined, "  "])).toBe(false);
+    expect(mentionsInText("@谨旸", [])).toBe(false);
+    expect(mentionsInText("@谨旸", [undefined, "  "])).toBe(false);
   });
 
   it("没有 @ 时返回 false", () => {
-    expect(mentionsInText("骆谨旸在吗", ["骆谨旸"])).toBe(false);
+    expect(mentionsInText("谨旸在吗", ["谨旸"])).toBe(false);
   });
 });
 
@@ -83,7 +99,7 @@ describe("其它纯函数", () => {
   });
 
   it("群会话判定", () => {
-    expect(isGroupSession("10891199287@chatroom")).toBe(true);
+    expect(isGroupSession("12345678901@chatroom")).toBe(true);
     expect(isGroupSession("wxid_owner0001")).toBe(false);
   });
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=DaFeiYu DSH web (loopback only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dafeiyu
+WorkingDirectory=/opt/dafeiyu
+EnvironmentFile=/etc/dafeiyu/env
+Environment=DSH_HOME=/opt/dafeiyu/.dsh
+ExecStart=/usr/bin/env npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

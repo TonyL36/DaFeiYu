@@ -14,7 +14,12 @@
  * - P5：GET /api/qq/login/state（只读）、POST /api/qq/login/{start, poll}（QQ 一键重登，需 sudo）
  * - R4：GET /api/persona、POST /api/persona/{propose,apply,rollback}、GET /api/persona/history
  *       （apply / rollback 需 sudo；propose 只产 diff，不落盘）
- * - R6：GET /api/conversations、GET /api/conversations/:key（会话与记忆，只读，读 data/memory/qq）
+ * - R6：GET /api/conversations、GET /api/conversations/:key（会话与记忆，只读，`?channel=qq|wechat`）
+ * - M：GET /api/qq/contacts（只读）、POST /api/qq/send（需 sudo）、GET /api/qq/missed（只读）、
+ *      POST /api/qq/answer-missed（需 sudo）——发消息与漏回消息，代理 QQ 控制口
+ * - W：GET /api/wechat/{state, config, groups}（微信通道只读）、POST /api/wechat/config（运行时配置，需 sudo）、
+ *      POST /api/wechat/send-owner（受控动作面，字段白名单+审计）、
+ *      POST /api/wechat/window（按配置几何重新定位窗口，需 sudo+审计）
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { PanelConfig } from "./config.js";
@@ -29,18 +34,23 @@ import { actionRoutes } from "./routes/actions.js";
 import { accountRoutes } from "./routes/account.js";
 import { archiveListRoute, archiveTailRoute } from "./routes/archive.js";
 import { authRoutes } from "./routes/auth.js";
-import { biliWatchedRoute, handleBiliReport, handleBiliStatus } from "./routes/bili.js";
+import { biliWatchedRoute, biliNotebookRoute, handleBiliReport, handleBiliStatus } from "./routes/bili.js";
 import { biliLoginRoutes } from "./routes/bili-login.js";
 import { biliConfigRoute } from "./routes/bili-write.js";
 import { CONVERSATION_PATTERN, conversationRoutes } from "./routes/conversations.js";
+import { relationRoutes, relationsFileOf } from "./routes/relations.js";
 import { qqDiagnosticsRoute } from "./routes/diagnostics.js";
 import { logsListRoute, logsTailRoute } from "./routes/logs.js";
 import { personaRoutes } from "./routes/persona.js";
 import { handleQQState } from "./routes/qq.js";
+import { qqMessageRoutes } from "./routes/qq-messages.js";
 import { qqLoginRoutes } from "./routes/qq-login.js";
+import { routerRoutes } from "./routes/router.js";
 import { STYLE_TARGET_PATTERN, styleRoutes } from "./routes/style.js";
 import { sudoRoutes, TOKEN_OWNER } from "./routes/sudo.js";
 import type { Handler } from "./routes/upstream.js";
+import { handleWeChatState, wechatRoutes } from "./routes/wechat.js";
+import { gewuRoutes } from "./routes/gewu.js";
 import { AuditLog } from "./store/audit.js";
 import { SUDO_HEADER, SudoStore } from "./store/sudo.js";
 
@@ -75,8 +85,13 @@ export function createPanel(options: PanelOptions): {
   const actions = actionRoutes(audit);
   const account = accountRoutes(audit);
   const qqLogin = qqLoginRoutes(config, audit);
+  const router = routerRoutes(config, audit);
   const persona = personaRoutes(config, audit);
-  const conversations = conversationRoutes(paths);
+  const conversations = conversationRoutes(paths, relationsFileOf(config));
+  const relations = relationRoutes(config, audit);
+  const qqMessages = qqMessageRoutes(paths, audit);
+  const wechat = wechatRoutes(audit);
+  const gewu = gewuRoutes(config.repoRoot, audit);
   /** 会话只在本进程内存：重启面板即需重新输密码。 */
   const sessions = new SessionStore();
   /** sudo 票同样只在内存：重启即失效。 */
@@ -115,23 +130,52 @@ export function createPanel(options: PanelOptions): {
     "GET /api/bili/status": handleBiliStatus,
     "GET /api/bili/report": handleBiliReport,
     "GET /api/bili/watched": biliWatchedRoute(config),
+    "GET /api/bili/notebook": biliNotebookRoute(config),
     "POST /api/bili/login/start": biliLogin.start,
     "POST /api/bili/login/poll": biliLogin.poll,
     "POST /api/bili/config": biliConfigRoute(audit),
     "POST /api/bili/run": actions.biliRun,
     "GET /api/qq/state": handleQQState,
+    "GET /api/qq/contacts": qqMessages.contacts,
+    "POST /api/qq/send": qqMessages.send,
+    "GET /api/qq/missed": qqMessages.missed,
+    "POST /api/qq/answer-missed": qqMessages.answerMissed,
     "POST /api/qq/send-owner": actions.sendOwner,
     "GET /api/qq/login/state": qqLogin.state,
     "POST /api/qq/login/start": qqLogin.start,
     "POST /api/qq/login/poll": qqLogin.poll,
     "POST /api/account/qq": account.updateQq,
     "GET /api/account": account.read,
+    "GET /api/wechat/state": handleWeChatState,
+    "GET /api/wechat/config": wechat.readConfig,
+    "GET /api/wechat/groups": wechat.readGroups,
+    "POST /api/wechat/config": wechat.writeConfig,
+    "POST /api/wechat/send-owner": wechat.sendOwner,
+    "POST /api/wechat/window": wechat.applyWindow,
+    "POST /api/wechat/reconnect": wechat.reconnect,
+    "GET /api/gewu/state": gewu.state,
+    "GET /api/gewu/archive": gewu.archive,
+    "GET /api/gewu/config": gewu.readConfig,
+    "POST /api/gewu/config": gewu.writeConfig,
+    "POST /api/gewu/check": gewu.check,
+    "GET /api/router/state": router.state,
+    "POST /api/router/selection": router.writeSelection,
+    "POST /api/router/test": router.test,
+    "POST /api/router/import": router.import3080,
     "GET /api/persona": persona.get,
     "POST /api/persona/propose": persona.propose,
     "POST /api/persona/apply": persona.apply,
     "POST /api/persona/rollback": persona.rollback,
     "GET /api/persona/history": persona.history,
     "GET /api/conversations": conversations.list,
+    "GET /api/relations": relations.get,
+    "POST /api/relations/save": relations.save,
+    "POST /api/relations/link": relations.link,
+    "POST /api/relations/attach": relations.attach,
+    "POST /api/relations/unlink": relations.unlink,
+    "POST /api/relations/propose": relations.propose,
+    "POST /api/relations/apply": relations.apply,
+    "POST /api/relations/rollback": relations.rollback,
     "GET /api/diagnostics/qq": qqDiagnosticsRoute(paths),
     "GET /api/archive/list": archiveListRoute(paths),
     "GET /api/archive/tail": archiveTailRoute(paths),
@@ -160,12 +204,29 @@ export function createPanel(options: PanelOptions): {
     "POST /api/bili/config",
     "POST /api/bili/run",
     "POST /api/qq/send-owner",
+    "POST /api/qq/send",
+    "POST /api/qq/answer-missed",
     "POST /api/qq/login/start",
     "POST /api/qq/login/poll",
     "POST /api/account/qq",
+    "POST /api/wechat/config",
+    "POST /api/wechat/send-owner",
+    "POST /api/wechat/window",
+    "POST /api/wechat/reconnect",
+    "POST /api/gewu/config",
+    "POST /api/gewu/check",
+    "POST /api/router/selection",
+    "POST /api/router/test",
+    "POST /api/router/import",
     "POST /api/persona/apply",
     "POST /api/persona/rollback",
     "PUT /api/style/global",
+    "POST /api/relations/save",
+    "POST /api/relations/link",
+    "POST /api/relations/attach",
+    "POST /api/relations/unlink",
+    "POST /api/relations/apply",
+    "POST /api/relations/rollback",
   ]);
 
   function requiresSudo(method: string, pathname: string): boolean {

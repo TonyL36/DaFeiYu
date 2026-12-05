@@ -7,6 +7,13 @@
  *   后续敏感写静默换新票（锁定 / 登出 / 401 时立刻清掉）。
  */
 
+import type {
+  QQAnswerMissedResponse,
+  QQContactsResponse,
+  QQMissedResponse,
+  QQSendResponse,
+} from "./types";
+
 const TOKEN_KEY = "dafeiyu.panel.token";
 const UNAUTHORIZED_EVENT = "panel:unauthorized";
 /** 与后端 `src/store/sudo.ts` 的 SUDO_HEADER 对齐。 */
@@ -197,4 +204,120 @@ export function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+/* ---------- QQ 发消息与漏回消息 ---------- */
+
+/** QQ 私聊联系人（磁盘记忆目录里出现过的号 + 控制口给出的主人号）。 */
+export async function qqContacts(): Promise<QQContactsResponse> {
+  return api<QQContactsResponse>("GET", "/api/qq/contacts");
+}
+
+/** 给一个或多个 QQ 号发私聊：敏感写，会先弹二次密码；上游 4xx 会抛 ApiError。 */
+export async function qqSend(to: number[], text: string): Promise<QQSendResponse> {
+  return api<QQSendResponse>("POST", "/api/qq/send", {
+    body: { to, text },
+    sudo: "发 QQ 私聊消息",
+  });
+}
+
+/** 漏回消息列表（默认最近 12 小时；只读，不弹二次密码）。 */
+export async function qqMissed(hours = 12): Promise<QQMissedResponse> {
+  return api<QQMissedResponse>("GET", "/api/qq/missed", { query: { hours } });
+}
+
+/** 补答漏回消息（每次最多 2 条，会自动回复）：敏感写，会先弹二次密码。 */
+export async function qqAnswerMissed(limit = 2): Promise<QQAnswerMissedResponse> {
+  return api<QQAnswerMissedResponse>("POST", "/api/qq/answer-missed", {
+    body: { limit },
+    sudo: "补答漏回的消息（会自动回复）",
+  });
+}
+
+/* ---------- 格物班心得 ---------- */
+
+export interface GewuEntry {
+  id: string;
+  name: string;
+  region?: string;
+  day?: string;
+  date?: string;
+  xinde: string;
+  misplaced?: boolean;
+  comment: string;
+  commentedAt?: string | null;
+}
+
+export interface GewuState {
+  ok: boolean;
+  group: string;
+  chatroom: string;
+  total: number;
+  commented: number;
+  names: string[];
+  config: {
+    groupId: string;
+    replyEnabled: boolean;
+    commentEnabled: boolean;
+    model: string;
+    routerUrl: string;
+  };
+}
+
+export interface GewuArchive {
+  group: string;
+  chatroom: string;
+  total: number;
+  commented: number;
+  entries: GewuEntry[];
+}
+
+export interface GewuConfig {
+  groupId: string;
+  replyEnabled: boolean;
+  commentEnabled: boolean;
+  routerUrl: string;
+  model: string;
+  persona: string;
+}
+
+export interface GewuConfigResponse {
+  ok: boolean;
+  config: GewuConfig;
+}
+
+export async function gewuState(): Promise<GewuState> {
+  return api<GewuState>("GET", "/api/gewu/state");
+}
+
+export async function gewuArchive(): Promise<GewuArchive> {
+  return api<GewuArchive>("GET", "/api/gewu/archive");
+}
+
+export async function gewuConfig(): Promise<GewuConfigResponse> {
+  return api<GewuConfigResponse>("GET", "/api/gewu/config");
+}
+
+export async function gewuWriteConfig(patch: Partial<GewuConfig>): Promise<GewuConfigResponse> {
+  return api<GewuConfigResponse>("POST", "/api/gewu/config", {
+    body: patch,
+    sudo: "改格物班心得机制配置",
+  });
+}
+
+export interface GewuCheckResult {
+  ok: boolean;
+  scanned?: number;
+  archived?: number;
+  details?: string[];
+  lastCheckAt?: number;
+  error?: string;
+}
+
+/** 手动查漏：回扫格物班群消息，把漏掉的心得补录 + 补点评（敏感写，需二次密码）。 */
+export async function gewuCheck(): Promise<GewuCheckResult> {
+  return api<GewuCheckResult>("POST", "/api/gewu/check", {
+    body: {},
+    sudo: "查漏：回扫格物班群消息，补录漏掉的心得",
+  });
 }
