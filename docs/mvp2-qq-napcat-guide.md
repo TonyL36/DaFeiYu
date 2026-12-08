@@ -31,39 +31,51 @@ docker run -d `
   --name napcat `
   -p 6099:6099 `
   -p 3000:3000 `
-  -v D:\DaFeiYu\napcat\config:/app/napcat/config `
-  -v D:\DaFeiYu\napcat\QQ:/app/.config/QQ `
+  -v C:\DaFeiYu\napcat\config:/app/napcat/config `
+  -v C:\DaFeiYu\napcat\QQ:/app/.config/QQ `
   mlikiowa/napcat-docker:latest
 ```
 
 - WebUI 默认 `http://localhost:6099`（首次需设置密码）
-- 配置目录挂载到 `D:\DaFeiYu\napcat\config`
+- 配置目录挂载到 `C:\DaFeiYu\napcat\config`
 
 ### 方案 B：Windows 直接运行（本机采用）
 
-1. 从 NapCat GitHub Releases（<https://github.com/NapNeko/NapCatQQ/releases>）下载 NapCat Shell 版 zip（本机为 v4.18.42），解压到 `d:\DaFeiYu\napcat-shell\`
+1. 从 NapCat GitHub Releases（<https://github.com/NapNeko/NapCatQQ/releases>）下载 NapCat Shell 版 zip（本机为 v4.18.42），解压到 `C:\DaFeiYu\napcat-shell\`
 
    > ⚠️ `napcat-shell/` 属于第三方程序 + 运行数据（含 WebUI token、QQ 数据库、登录二维码），**不纳入版本库**（见根 `.gitignore`）。克隆仓库后需按本节自行下载解压；`config/webui.json` 里的 WebUI 密码/token 由 NapCat 首次启动在本机生成，勿提交。
-2. 本机已有 QQ NT（`D:\Tencent\QQNT\QQ.exe`，v9.9.33）
+   >
+   > 📦 **下载的第三方插件一律留档**：本次抢修用到的程序统一在 `.dsh\downloads\qq-rescue-2026-12-05\`（含 QQ 9.9.35 安装包、NapCat 归档、备选框架；动 QQ/NapCat 前先读其 README）。原始 zip 复制到 `.dsh\downloads\`（已在 `.gitignore` 里），文件名带版本与日期，例如 `NapCat.Shell.v4.18.42-20261205.zip`。别只留在桌面或临时目录——桌面的会被清理/覆盖，出问题时可据此核对哈希、回滚版本。
+2. 本机已有 QQ NT（`C:\Tencent\QQNT\QQ.exe`，v9.9.35）
 3. 通过 `NapCatWinBootMain.exe` 注入启动，并**用 `-q <QQ号>` 指定要登录的账号**：
 
 ```powershell
-$env:NAPCAT_PATCH_PACKAGE  = "d:\DaFeiYu\napcat-shell\qqnt.json"
-$env:NAPCAT_LOAD_PATH      = "d:\DaFeiYu\napcat-shell\loadNapCat.js"
-$env:NAPCAT_INJECT_PATH    = "d:\DaFeiYu\napcat-shell\NapCatWinBootHook.dll"
-$env:NAPCAT_LAUNCHER_PATH  = "d:\DaFeiYu\napcat-shell\NapCatWinBootMain.exe"
-$env:NAPCAT_MAIN_PATH      = "d:\DaFeiYu\napcat-shell\napcat.mjs"
-& "d:\DaFeiYu\napcat-shell\NapCatWinBootMain.exe" "D:\Tencent\QQNT\QQ.exe" `
-  "d:\DaFeiYu\napcat-shell\NapCatWinBootHook.dll" -q 10002
+$env:NAPCAT_PATCH_PACKAGE  = "C:\DaFeiYu\napcat-shell\qqnt.json"
+$env:NAPCAT_LOAD_PATH      = "C:\DaFeiYu\napcat-shell\loadNapCat.js"
+$env:NAPCAT_INJECT_PATH    = "C:\DaFeiYu\napcat-shell\NapCatWinBootHook.dll"
+$env:NAPCAT_LAUNCHER_PATH  = "C:\DaFeiYu\napcat-shell\NapCatWinBootMain.exe"
+$env:NAPCAT_MAIN_PATH      = "C:\DaFeiYu\napcat-shell\napcat.mjs"
+& "C:\DaFeiYu\napcat-shell\NapCatWinBootMain.exe" "C:\Tencent\QQNT\QQ.exe" `
+  "C:\DaFeiYu\napcat-shell\NapCatWinBootHook.dll" -q 10002
 ```
 
 > `-q` 决定加载**哪一个账号的配置文件**（即 `config/onebot11_<QQ号>.json`），必须与 bot 账号一致。
 
 ## 3. 登录 QQ
 
-1. 打开 NapCat WebUI `http://localhost:6099`
-2. 首次登录会弹出二维码，用手机 QQ 扫码
-3. 建议用**小号**登录（个人号协议有封号风险，主号慎用）
+1. 从 Windows 托盘退出普通 QQ 后，在项目根目录用 `dafeiyu.ps1 -Action napcat -QrOnly` 单独启动 NapCat，不用重启路由、微信或面板。`-QrOnly` 跳过快速登录；只扫描自己主动打开的本机登录页上的二维码。
+2. `127.0.0.1:6099` 可访问后，打开 [NapCat WebUI](http://127.0.0.1:6099) 或大肥鱼面板的「QQ 一键重登」，用手机 QQ 扫码并确认。面板自动查询只读状态，不会换码；过期后手动更换。
+3. 建议用**小号**登录（个人号协议有封号风险，主号慎用）。登录后还要确认 QQ 适配器日志出现 `NapCat connected`，WebUI 能打开不等于已登录。
+
+**NapCat 启动崩溃（Process resumed 后立刻 Process exited、6099 不起、Windows 事件 1000 里 QQNT.dll 报 0x80000003）：** 先检查 NapCat 目录的完整性标签——icacls "C:\DaFeiYu\napcat-shell"，如果出现 Mandatory Label\Low Mandatory Level，说明目录被降为低完整性，QQ 会拒绝加载从这里注入的 DLL（表现为 __fastfail）。修复：icacls "C:\DaFeiYu\napcat-shell" /setintegritylevel (OI)(CI)M /T（根目录也建议 icacls "C:\DaFeiYu" /setintegritylevel (OI)(CI)M 恢复 Medium 继承），然后重新启动 NapCat。2026-12-05 的掉线就是这个原因，详见 [交接文档](handover-2026-12-05-qq-injection-failure.md)。
+**QQ 显示离线、8081 不监听（适配器启动挂起）：** 先看 logs\qq.out.log 最后的「启动：」行——正常应看到「启动：开始加载模块…」「启动：配置就绪」「启动：创建适配器」「启动：适配器已创建，开始监听」四行；若只停在 npm 两行或某一阶段，说明 tsx 启动卡住（2026-12-07 开机时出现过，NapCat 一直在重连 8080）。处置：杀掉 dafeiyu-qq 的 node 进程后手工重启：
+`powershell
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'dafeiyu-qq' -and $_.CommandLine -match 'src[\\/]cli\.ts' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+cd C:\DaFeiYu\packages\dafeiyu-qq; npm start
+`
+dafeiyu.ps1 -Action start 已内置自愈：起适配器后等 60 秒，8081 没监听会自动重启一次。 另外**面板总览页有「通道运维」卡**：可以直接点「重启 QQ 适配器 / 重启 NapCat / 清除待应用热更新 / 修复目录完整性」，不用敲命令（需要面板密码，见 [面板说明](panel-guide.md) §5.1.1）。排查见 [交接文档](handover-2026-12-05-qq-injection-failure.md) 与 [项目主清单](project-checklist.md)。
+
+**6099 不监听：** 先看 `logs/napcat.out.log` 和 Windows 事件查看器 → Windows 日志 → 应用程序。若 `QQ.exe` 在出现 WebUI 前退出，换 WebUI 令牌或扫码都无效。先单独打开官方 QQ 验证是否正常，验证完从托盘退出，再试 NapCat。若官方 QQ 也闪退，优先用腾讯官方安装包修复；若只有 NapCat 启动失败，按其官方文档核对系统、QQ 版本和完整 Shell 包，不要替换单个 DLL 或清除 QQ 数据。
 
 ## 4. 配置反向 WebSocket（关键）
 
@@ -110,11 +122,11 @@ netstat -ano | Select-String ":8080"     # 应出现 127.0.0.1:xxxxx → 127.0.0
 
 ```powershell
 # 终端 1：路由代理（必须先启动）
-cd d:\DaFeiYu\packages\dafeiyu-router
+cd C:\DaFeiYu\packages\dafeiyu-router
 npm start
 
 # 终端 2：QQ 适配器
-cd d:\DaFeiYu\packages\dafeiyu-qq
+cd C:\DaFeiYu\packages\dafeiyu-qq
 npm start
 ```
 

@@ -1,11 +1,11 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
   注册「登录自启 + 每 10 分钟看护」计划任务。
   用法：powershell -ExecutionPolicy Bypass -File deploy\windows\register-startup.ps1
   说明：自启用「当前用户登录时」，因此服务器需要配置自动登录；看护只写日志/调用 -Action check，不自动重启，避免触发平台风控。
 #>
 param(
-  [string]$Root = "D:\DaFeiYu",
+  [string]$Root = "C:\DaFeiYu",
   [string]$User = "$env:USERDOMAIN\$env:USERNAME"
 )
 

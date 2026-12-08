@@ -171,6 +171,8 @@ git -C D:\DaFeiYu diff            # 审一遍（第三方 AI 改的尤其要审�
 
 ## 4. 3080 和控制面板怎么访问（重点）
 
+> 逐步操作版（含 WireGuard 配置、密钥、手机、排障表）见 [服务器访问手册](../../server-access-runbook.md)；本节只讲原理和约束。
+
 ### 4.1 先讲清一个硬约束：面板「只认本机」
 
 面板代码里写死了：
@@ -314,6 +316,28 @@ type $env:USERPROFILE\.ssh\id_ed25519.pub # 把输出粘到服务器对应用户
 7. 注册 `register-startup.ps1`（自启+看护）、`keep-session.ps1`（RDP 断开保桌面）、`backup.ps1`（每日备份）。
 8. 装 OpenSSH Server + WireGuard，验证：隧道开 3080/8790、Trae 连得上、RDP 断开后微信还能收发。
 9. 稳定 24h 后再停旧机，别两台同时登同一账号。
+
+### 6.1 如果镜像只有 Windows Server 2019
+
+**可以，但必须在下单/开机后先验三件事，验完再迁数据**（换系统会清盘）：
+
+```powershell
+# 1) 是不是桌面体验（这条不过就重装）
+(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').InstallationType
+#   "Server"      = 桌面体验 ✅ 能跑微信 UIA
+#   "Server Core" = 无 GUI   ❌ 直接换镜像
+
+# 2) 内核版本（2019 = 10.0.17763，即 Win10 1809）
+[Environment]::OSVersion.Version
+```
+
+3) 装微信 4.x、扫码登录；装 QQ NT，跑 NapCat 注入。
+
+风险点：微信 4.0+ 官方只写「Windows 10 及以上」，2019 的 1809 内核属于擦边；QQ NT 的最低要求正好是 1809，也是擦边。能装上并登录就没事，装不上立刻换镜像——**别等迁完 `data/` 才发现**。
+
+生命周期：2019 扩展支持到 2029-01-09，2022 到 2031-10-14。打算跑 3 年以上、或者同价位能选 2022，就选 2022；2019 的优点是内存占用略低，对 4C8G 是加分。
+
+数据中心版 / 标准版对本项目没有区别（差的是虚拟化授权），不用为此加钱。
 
 ---
 

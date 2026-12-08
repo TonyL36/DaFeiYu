@@ -874,7 +874,7 @@ export function WeChatConnection() {
           <Stat
             label="监听线程"
             value={data.listenerRunning ? "运行中" : "已停"}
-            tone={data.listenerRunning ? "ok" : "warn"}
+            tone={data.listenerRunning && data.clientAlive ? "ok" : "warn"}
           />
           <Stat
             label="待发消息"
@@ -1400,6 +1400,7 @@ export function QqRelogin() {
   const accounts = snapshot?.data?.accounts ?? [];
   const qrcode = snapshot?.data?.qrcode ?? null;
   const isLogin = status?.isLogin === true;
+  const loginUnavailable = snapshot !== null && (!snapshot.configured || !snapshot.reachable);
 
   async function act(body: Record<string, unknown>, reason: string): Promise<NapCatResult<NapCatLoginData> | null> {
     setBusy(true);
@@ -1407,8 +1408,10 @@ export function QqRelogin() {
     try {
       const result = await api<NapCatResult<NapCatLoginData>>("POST", "/api/qq/login/start", { body, sudo: reason });
       setSnapshot(result);
-      if (!result.ok) {
-        setMsg({ tone: result.reachable ? "warn" : "danger", text: result.message ?? result.error ?? `上游返回 ${result.upstreamStatus ?? "-"}` });
+      if (result.ok) {
+        setPolling(true);
+      } else {
+        setMsg({ tone: result.reachable ? "warn" : "danger", text: result.error ?? result.message ?? `上游返回 ${result.upstreamStatus ?? "-"}` });
       }
       return result;
     } catch (err) {
@@ -1419,30 +1422,21 @@ export function QqRelogin() {
     }
   }
 
-  async function poll() {
-    setMsg(null);
-    try {
-      const result = await api<NapCatResult<NapCatLoginData>>("POST", "/api/qq/login/poll", {
-        body: { refresh: true },
-        sudo: "刷新 QQ 登录二维码",
-      });
-      setSnapshot(result);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 429) return;
-      setPolling(false);
-      setMsg({ tone: "danger", text: errorText(err) });
-    }
-  }
-
-  // 二维码轮询：没登录且有二维码时每 2 秒刷一次（后端 1s 限流，留裕量）。
+  // 只读轮询不能触发 RefreshQRcode，否则用户扫码确认时二维码可能被替换。
   useEffect(() => {
-    if (!polling || isLogin) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void poll();
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [polling, isLogin]);
+    if (!polling || isLogin || loginUnavailable) return;
+    let active = true;
+    let timer: number;
+    async function poll() {
+      if (active && !document.hidden) await load();
+      if (active) timer = window.setTimeout(() => void poll(), POLL_MS);
+    }
+    timer = window.setTimeout(() => void poll(), POLL_MS);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [polling, isLogin, loginUnavailable, load]);
 
   useEffect(() => {
     if (isLogin) {
@@ -1454,7 +1448,7 @@ export function QqRelogin() {
   return (
     <Card
       title="QQ 一键重登"
-      sub="面板只代理 NapCat WebUI，不接管管理面；发起/轮询都要二次密码"
+      sub="面板通过本机 NapCat WebUI 登录 QQ；发起登录需要二次密码"
       actions={
         <Btn className="btn-sm" onClick={() => void load()} disabled={busy}>
           刷新状态
@@ -1467,9 +1461,15 @@ export function QqRelogin() {
           {snapshot.error ?? "面板没有 NapCat WebUI 的访问令牌"}。补上后重启面板再试。
         </Notice>
       )}
+      {snapshot?.configured && !snapshot.ok && !msg && (
+        <Notice tone={snapshot.reachable ? "warn" : "danger"} title={snapshot.reachable ? "NapCat WebUI 返回错误" : "NapCat WebUI 连不上"}>
+          {snapshot.error ?? snapshot.message ?? `上游返回 ${snapshot.upstreamStatus ?? "-"}`}。
+          {!snapshot.reachable && "请先从大肥鱼启动入口拉起 NapCat；若仍失败，检查 logs/napcat.out.log。"}
+        </Notice>
+      )}
       {snapshot && (
         <div className="stat-row">
-          <Stat label="登录态" value={isLogin ? "已登录" : status?.isOffline ? "离线" : "未登录"} tone={isLogin ? "ok" : "warn"} />
+          <Stat label="登录态" value={!status ? "未知" : isLogin ? "已登录" : status.isOffline ? "离线" : "未登录"} tone={isLogin ? "ok" : "warn"} />
           <Stat label="登录阶段" value={status?.loginPhase ?? "-"} />
           <Stat label="快速登录账号" value={accounts.length} />
           {typeof status?.loginError === "string" && status.loginError && (
@@ -1482,9 +1482,14 @@ export function QqRelogin() {
       )}
 
       <div className="toolbar">
-        <Btn variant="primary" onClick={() => void act({}, "获取 QQ 登录二维码")} disabled={busy}>
-          获取二维码
+        <Btn variant="primary" onClick={() => void act({}, "获取 QQ 登录二维码")} disabled={busy || loginUnavailable || isLogin}>
+          {qrcode ? "更换二维码" : "获取二维码"}
         </Btn>
+        {!isLogin && !loginUnavailable && (polling || qrcode) && (
+          <Btn className="btn-sm" onClick={() => setPolling((prev) => !prev)}>
+            {polling ? "停止自动查询" : "自动查询登录状态"}
+          </Btn>
+        )}
         {accounts.length > 0 && (
           <span className="muted small">也可以直接用下面的快速登录（免扫码）：</span>
         )}
@@ -1516,10 +1521,7 @@ export function QqRelogin() {
           <img className="qr" src={qrcode} alt="QQ 登录二维码" width={220} height={220} />
           <div className="qr-side">
             <Badge tone={status?.isOffline ? "warn" : "muted"}>{status?.loginPhase ?? "等待扫码"}</Badge>
-            <p className="muted small">用手机 QQ 扫码；二维码由 NapCat 生成。</p>
-            <Btn className="btn-sm" onClick={() => setPolling((prev) => !prev)}>
-              {polling ? "停止自动刷新" : "自动刷新登录态"}
-            </Btn>
+            <p className="muted small">用手机 QQ 扫码并确认；过期后再手动更换二维码。</p>
           </div>
         </div>
       )}

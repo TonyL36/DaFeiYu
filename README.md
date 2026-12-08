@@ -16,8 +16,10 @@
 - `packages/dafeiyu-qq/` — QQ 私聊文字通道与 B 站日报桥
 - `packages/dafeiyu-wechat/` — 微信个人号通道（Node 适配器 + 本地 Python UIA/DB sidecar）
 - `config/persona/` — 大肥鱼人设
+- .dsh/downloads/qq-rescue-2026-12-05/ — 第三方程序备份（QQ 9.9.35 安装包、NapCat 归档、备选框架）；动 QQ/NapCat 前先读其中的 README
 - `deploy/` — 服务器部署脚本（Windows 自启 / 保桌面 / 备份；Linux systemd 示例）
 - 服务器部署方案（Windows/Linux + 学生特惠选型）：[设计稿](docs/superpowers/specs/2026-12-04-server-deployment-design.md)
+- 服务器访问手册（RDP / WireGuard / SSH 隧道 / 手机 / 排障）：[Runbook](docs/server-access-runbook.md)
 
 ## 快速开始（本地对话）
 
@@ -32,28 +34,29 @@ npm start
 # → [dafeiyu-router] listening on http://localhost:8787
 ```
 
-代理会自动从 `d:\DaFeiYu\.dsh\.credentials.yaml` 读取已配置的 API 密钥，无需重复填写。
+代理会自动从 `C:\DaFeiYu\.dsh\.credentials.yaml` 读取已配置的 API 密钥，无需重复填写。
 
 ### 2. 启动 DSH
 
 ```powershell
-$env:DSH_HOME="d:\DaFeiYu\.dsh"
+$env:DSH_HOME="C:\DaFeiYu\.dsh"
 npx -y @deepseek-ai/dsh@0.2.2-rc.5 web
 ```
 
-打开输出的本地地址（带 token），添加工作目录 `d:\DaFeiYu`。
+打开输出的本地地址（带 token），添加工作目录 `C:\DaFeiYu`。
 
 DSH 已预配置为默认走 `dafeiyu-router` 代理——你不需要手动选模型，代理会自动判断：
 
 | 输入特征 | 路由 | 实际模型 |
 |---|---|---|
 | 短闲聊、简单问答 | L1 | 智谱 `glm-4.7-flash`（免费） |
-| 含「写代码/总结/分析」等关键词、长文本、需工具 | L2 | 千问 token-plan `qwen4-max` |
+| 看图/表情 | L1 | 智谱 `glm-4.6v-flash`（免费） |
+| 含「写代码/总结/分析」等关键词、长文本、需工具 | L2 | yuyu 网关 `deepseek-v4.1-flash`（429/5xx 降级 DeepSeek 官方 `deepseek-chat`） |
 
 ### 3. 验证
 
 - 发「你好」→ 应走 L1（智谱免费层高峰期限流属正常）
-- 发「帮我写代码实现快速排序」→ 应走 L2（千问，正常返回）
+- 发「帮我写代码实现快速排序」→ 应走 L2（yuyu，正常返回）
 
 ## 路由模块
 
@@ -112,7 +115,9 @@ npm start
 
 - 权限：主人私聊 → 完整工具集；其他私聊与所有群聊 → 受限工具集（无 shell/文件/子代理等）
 - 表情包：私聊可用（与 QQ 共用 `data/nekowhale` 表情库），说「发个开心表情包」直接发图，Agent 回复里也可带 `[sticker:情绪]`；群聊暂不开放
-- 一键启动：桌面「大肥鱼 启动」（或 `dafeiyu.ps1 -Action start`）会连带拉起微信 sidecar(8082) 与适配器(8083)，令牌自动生成在 `data/wechat/control-token.txt`；`-Action check` 可查 8 个端口
+- 一键启动：桌面「大肥鱼 启动」（或 `dafeiyu.ps1 -Action start`）**在交互桌面会话里**会连带拉起微信 sidecar(8082) 与适配器(8083)，令牌自动生成在 `data/wechat/control-token.txt`；`-Action check` 可查 8 个端口
+- **前提：微信客户端必须已登录并在跑**。UIA 只能看同一个 Windows 会话，所以 `-Action start` 在 **session 0**（SYSTEM 开机任务）会跳过微信通道；登录后由计划任务 **`DaFeiYu-WeChat`**（Administrator / Interactive）执行 `dafeiyu.ps1 -Action wechat` 在交互桌面里拉起。RDP 断开请用 `deploy\windows\keep-session.ps1` 把会话切回控制台，否则 UIA 也会失效。
+- **自检只看端口**：微信「在线」还要求 `clientAlive=true`（客户端窗口在）和 `listenerRunning=true`；以面板「总览 / 微信」卡或 `http://127.0.0.1:8083/internal/state` 为准。
 - 控制面板：导航按通道 + 任务分（总览 / 对话 / QQ / 微信 / 格物班 / B站 / 登录 / 人设 / 模型 / 设置）；总览页有「微信」卡（在线 / 主人 / 监听 / 群白名单数 / 插件），「微信」页有「微信通道配置」卡（总开关、主人 wxid、群白名单、触发词、限流、历史；保存要二次密码并落审计）。面板侧需要同名 `DAFEIYU_WECHAT_CONTROL_TOKEN`，没配时如实显示「未配置」而不是报故障
 - 群聊默认不响应，需在 `data/wechat/config.json` 的 `groups` 里加 `xxx@chatroom` 白名单
 - 停用：`$env:DAFEIYU_WECHAT=0`

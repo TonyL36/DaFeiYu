@@ -21,7 +21,7 @@ import type { Handler } from "../src/routes/upstream.js";
 import { AuditLog, type AuditRecord } from "../src/store/audit.js";
 
 const TOKEN = "qq-login-token";
-const QR = { dataUrl: "data:image/png;base64,iVBORw0KGgo=", at: "2026-11-29T00:00:00.000Z" };
+const QR = { dataUrl: "data:image/png;base64,iVBORw0KGgo=", at: new Date().toISOString() };
 
 let dir: string;
 let audit: AuditLog;
@@ -146,7 +146,7 @@ async function records(): Promise<AuditRecord[]> {
 describe("QQ 一键重登 state", () => {
   it("一次取齐登录态 + 快速登录账号 + 二维码图片", async () => {
     const client = fakeClient((path) => {
-      if (path === NAPCAT_STATUS_PATH) return ok({ isLogin: true, loginPhase: "online" });
+      if (path === NAPCAT_STATUS_PATH) return ok({ isLogin: false, loginPhase: "waiting_qrcode", qrcodeurl: "private-login-url" });
       if (path === NAPCAT_QUICK_LIST_PATH) return ok([{ uin: "10001" }]);
       throw new Error(`未预期的上游路径：${path}`);
     }, QR);
@@ -159,10 +159,27 @@ describe("QQ 一键重登 state", () => {
         data: { status: { isLogin: boolean }; accounts: unknown[]; qrcode: string; qrcodeAt: string };
       };
       expect(body.ok).toBe(true);
-      expect(body.data.status.isLogin).toBe(true);
+      expect(body.data.status.isLogin).toBe(false);
+      expect(body.data.status).not.toHaveProperty("qrcodeurl");
       expect(body.data.accounts).toEqual([{ uin: "10001" }]);
       expect(body.data.qrcode).toBe(QR.dataUrl);
       expect(body.data.qrcodeAt).toBe(QR.at);
+      expect(client.calls.map(({ path }) => path)).toEqual([NAPCAT_STATUS_PATH, NAPCAT_QUICK_LIST_PATH]);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each([
+    { name: "已登录", status: { isLogin: true }, qr: QR },
+    { name: "仍在生成", status: { isLogin: false, loginPhase: "generating_qrcode" }, qr: QR },
+    { name: "本地图片过期", status: { isLogin: false, loginPhase: "waiting_qrcode" }, qr: { ...QR, at: "2000-01-01T00:00:00.000Z" } },
+  ])("$name 时不返回旧二维码", async ({ status, qr }) => {
+    const client = fakeClient((path) => ok(path === NAPCAT_STATUS_PATH ? status : []), qr);
+    const { port, close } = await serve(qqLoginRoutes(makeConfig(), audit, client).state);
+    try {
+      const res = await request(port, "GET", "/state");
+      expect(JSON.parse(res.body).data).toMatchObject({ qrcode: null, qrcodeAt: null });
     } finally {
       await close();
     }
@@ -221,23 +238,49 @@ describe("QQ 一键重登 start", () => {
     expect(hit).toHaveLength(1);
   });
 
-  it("不带 quick → 先刷新二维码，再回快照", async () => {
+  it("不带 quick → 请求换码，不在新图片落盘前回传旧图片", async () => {
+    const previousQr = { ...QR, at: new Date(Date.now() - 30_000).toISOString() };
+    let qr = previousQr;
     const client = fakeClient((path) => {
-      if (path === NAPCAT_STATUS_PATH) return ok({ isLogin: false, isOffline: false });
+      if (path === NAPCAT_STATUS_PATH) return ok({ isLogin: false, loginPhase: "waiting_qrcode" });
       if (path === NAPCAT_QUICK_LIST_PATH) return ok([]);
       return ok({}); // RefreshQRcode
-    }, QR);
+    });
+    client.qrcodeImage = async () => qr;
+    const routes = qqLoginRoutes(makeConfig(), audit, client);
+    const start = await serve(routes.start);
+    const state = await serve(routes.state);
+    try {
+      const res = await request(start.port, "POST", "/start", {});
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.body).data.qrcode).toBeNull();
+      qr = { ...QR, at: new Date().toISOString() };
+      const next = await request(state.port, "GET", "/state");
+      expect(JSON.parse(next.body).data.qrcode).toBe(QR.dataUrl);
+    } finally {
+      await start.close();
+      await state.close();
+    }
+    expect(client.calls[0].path).toBe(NAPCAT_REFRESH_PATH);
+    expect(client.calls.filter(({ path }) => path === NAPCAT_REFRESH_PATH)).toHaveLength(1);
+  });
+
+  it("6099 不可达时不重复请求，并保留连接失败原因", async () => {
+    const client = fakeClient(() => ({
+      ok: false,
+      reachable: false,
+      configured: true,
+      error: "6099 连不上",
+      at: new Date().toISOString(),
+    }));
     const { port, close } = await serve(qqLoginRoutes(makeConfig(), audit, client).start);
     try {
       const res = await request(port, "POST", "/start", {});
-      expect(res.status).toBe(200);
-      const body = JSON.parse(res.body) as { data: { qrcode: string } };
-      expect(body.data.qrcode).toBe(QR.dataUrl);
+      expect(JSON.parse(res.body)).toMatchObject({ ok: false, reachable: false, error: "6099 连不上" });
+      expect(client.calls.map(({ path }) => path)).toEqual([NAPCAT_REFRESH_PATH]);
     } finally {
       await close();
     }
-    expect(client.calls[0].path).toBe(NAPCAT_REFRESH_PATH);
-    expect(client.calls.some((c) => c.path === NAPCAT_STATUS_PATH)).toBe(true);
   });
 
   it("3 秒内重复发起 → 429 并记审计", async () => {

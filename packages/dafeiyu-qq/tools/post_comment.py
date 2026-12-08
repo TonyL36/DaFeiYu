@@ -17,7 +17,12 @@ import os
 import sys
 from pathlib import Path
 
-HOME = Path(os.environ.get("BILI_DUTY_HOME", r"d:/DaFeiYu/.dsh/bili-duty"))
+HOME = Path(
+    os.environ.get(
+        "BILI_DUTY_HOME",
+        str(Path(__file__).resolve().parents[3] / ".dsh" / "bili-duty"),
+    )
+)
 CRED_FILE = HOME / "bili_credential.json"
 
 

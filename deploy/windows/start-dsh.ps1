@@ -1,0 +1,5 @@
+$env:DSH_HOME = 'C:\DaFeiYu\.dsh'
+Set-Location 'C:\DaFeiYu'
+$node = 'C:\Program Files\nodejs\node.exe'
+$bin  = 'C:\Users\Administrator\AppData\Roaming\npm\node_modules\@deepseek-ai\dsh\lib\bin.js'
+& $node $bin web --no-open *> 'C:\DaFeiYu\logs\dsh.out.log'

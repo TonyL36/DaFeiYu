@@ -1,11 +1,11 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
   大肥鱼 Windows Server 初始化：装依赖、设时区/电源、建目录。
   用法：powershell -ExecutionPolicy Bypass -File deploy\windows\install-deps.ps1
   说明：Windows Server 必须选「桌面体验（Desktop Experience）」，否则微信 UIA 不可用。
 #>
 param(
-  [string]$Root = "D:\DaFeiYu",
+  [string]$Root = "C:\DaFeiYu",
   [string]$Timezone = "China Standard Time"
 )
 
@@ -54,7 +54,7 @@ powercfg /setactive SCHEME_MIN
 Write-Step "创建目录"
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Root "logs") | Out-Null
-New-Item -ItemType Directory -Force -Path "D:\Backups" | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $env:SystemDrive 'Backups') | Out-Null
 
 Write-Step "检查微信 / QQ 客户端"
 $wechat = Get-ChildItem "C:\Program Files\Tencent\WeChat" -ErrorAction SilentlyContinue

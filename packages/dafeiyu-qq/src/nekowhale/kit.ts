@@ -83,6 +83,33 @@ export function matchesRule(rule: string, s: Sticker): boolean {
 // `[sticker:REF]`; dsh-meme already owns `[表情: caption]`, so that form is left alone.
 const MARK = /\[sticker:([^\]\n]{1,80})\]/gu
 
+
+/** 模型爱用的情绪词 → 库里真实存在的情绪（库里只有 24 类，直接精确匹配丢得太多）。 */
+const EMOTION_ALIASES: Record<string, string> = {
+  羡慕: '喜欢',
+  好奇: '疑惑',
+  疑问: '疑惑',
+  期待: '兴奋',
+  委屈: '难过',
+  困: '疲惫',
+  加油: '兴奋',
+  抱抱: '安慰',
+  谢谢: '感谢',
+  晚安: '打招呼',
+  早安: '打招呼',
+  吃瓜: '搞怪',
+  看戏: '搞怪',
+  点赞: '赞同',
+  失落: '难过',
+  调皮: '搞怪',
+  尴尬: '无语',
+  亲亲: '喜欢',
+  比心: '喜欢',
+  摸鱼: '搞怪',
+  震惊: '惊讶',
+  笑哭: '大笑',
+}
+
 export class StickerKit {
   readonly site: string
   readonly packs: string[]
@@ -258,10 +285,27 @@ export class StickerKit {
 
   /** Resolve a name, or treat an emotion word (开心, 生气, ...) as "any enabled sticker of that emotion". */
   async pick(ref: string): Promise<Sticker | undefined> {
-    const s = await this.resolve(ref)
-    if (s) return s
+    await this.ready()
+    const exact = await this.resolve(ref)
+    if (exact) return exact
     const r = ref.trim()
-    return this.emotions.includes(r) || this.stickers.some((x) => x.emotion === r) ? this.random({ emotion: r }) : undefined
+    if (!r) return undefined
+    if (this.emotions.includes(r) || this.stickers.some((x) => x.emotion === r)) {
+      return this.random({ emotion: r })
+    }
+    // 情绪近义词（羡慕/好奇/期待…）→ 库里对应的那一类
+    const alias = EMOTION_ALIASES[r]
+    if (alias && (this.emotions.includes(alias) || this.stickers.some((x) => x.emotion === alias))) {
+      return this.random({ emotion: alias })
+    }
+    // 还不行就按标签/描述/用途模糊搜一张；再搜不到才放弃（会在日志里留一行）。
+    try {
+      const hits = await this.search(r, { limit: 1, shuffle: false })
+      if (hits[0]) return hits[0].sticker
+    } catch {
+      /* ignore */
+    }
+    return undefined
   }
 
   async random(opts: { pack?: string; emotion?: string } = {}): Promise<Sticker | undefined> {

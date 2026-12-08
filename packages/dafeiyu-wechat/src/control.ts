@@ -164,6 +164,9 @@ export function startControlServer(options: ControlServerOptions): StartResult |
   const configStore = options.config;
   const applyConfig = options.applyConfig;
   const reconnect = options.reconnect;
+  // ingest 串行链：sidecar 只等 20s 的 ACK，但 Agent/格物班点评可能跑几十秒到几分钟。
+  // 同步等会超时 → sidecar 重放 → 同一条消息被重复处理；这里先 ACK、后台按顺序处理。
+  let ingestChain: Promise<unknown> = Promise.resolve();
 
   function requireConfigStore(): ConfigStore {
     if (!configStore) throw new ControlError(501, "本进程未启用运行时配置文件");
@@ -252,8 +255,19 @@ export function startControlServer(options: ControlServerOptions): StartResult |
 
       case "POST /internal/ingest": {
         const message = toSidecarMessage(await readJsonBody(req));
-        const result = await adapter.ingest(message);
-        sendJson(res, 200, { ok: true, ...result });
+        // 先回 ACK：sidecar 的 urllib 超时是 20s，而这一条可能触发几分钟的 Agent 回复。
+        // 同步 await 会让 sidecar 判定失败并重放，导致重复回复/重复点评。
+        ingestChain = ingestChain
+          .then(() => adapter.ingest(message))
+          .then((result) => {
+            if (result && result.action === "failed") {
+              console.warn(`[dafeiyu-wechat] ingest 处理失败：${result.reason ?? "未知原因"}`);
+            }
+          })
+          .catch((err) => {
+            console.error("[dafeiyu-wechat] ingest 处理异常：", err);
+          });
+        sendJson(res, 200, { ok: true, accepted: true });
         return;
       }
 
@@ -273,6 +287,16 @@ export function startControlServer(options: ControlServerOptions): StartResult |
       case "POST /internal/gewu/check": {
         // 手动查漏：回扫格物班群消息，把漏掉的心得补录 + 补点评。
         const result = await adapter.checkGewu();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      case "POST /internal/gewu/backfill": {
+        // 补发某天「有点评但没发进群」的点评（按群限流，一次最多 5 条）。
+        const body = await readJsonBody(req);
+        const date = String(body.date ?? "").trim();
+        if (!date) throw new ControlError(400, "date 不能为空（如 2026年12月8日）");
+        const result = await adapter.backfillGewu(date, Number(body.max ?? 2));
         sendJson(res, 200, result);
         return;
       }

@@ -15,11 +15,10 @@ node_modules/
 # 本地归档与表情素材（含聊天/推送隐私数据，不入库）
 data/
 
-# NapCat：第三方程序 + 运行数据（含 WebUI token、QQ 数据库、登录二维码），不入库。
-# 获取与配置方式见 docs/mvp2-qq-napcat-guide.md
+# NapCat：第三方程序 + 运行数据（含 WebUI token、QQ 数据库、登录二维码）
 napcat-shell/
 
-# 运行数据 / 中间产物（含 QQ 数据库、B 站推送记账）
+# 运行数据 / 中间产物
 guild1.db
 guild1.db-shm
 guild1.db-wal
@@ -29,11 +28,12 @@ guild1.db-wal
 __pycache__/
 *.pyc
 
-# 日志与缓存 / 中间产物
+# 日志与缓存
 *.log
 .cache/
 tmp/
 .tmp/
+logs/
 
 # 构建产物
 dist/
@@ -42,3 +42,25 @@ build/
 # 系统
 .DS_Store
 Thumbs.db
+
+# AI 助手工作目录（含本地记忆与会话）
+.workbuddy-ai/
+
+# 临时工作区（作业解析、抓取脚本等本地草稿）
+workspace/
+
+# 个人材料：作业、群聊记录与心得（含真实姓名/聊天原文）
+致良知作业/
+🏮*/
+
+# 第三方二进制工具
+deploy/windows/bin/
+tools/
+
+# 本地私密备份
+.private/
+
+# 服务器本地：系统 junction、安装包缓存、系统残留
+Documents and Settings/
+_installers/
+$WinREAgent/

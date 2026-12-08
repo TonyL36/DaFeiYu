@@ -1,5 +1,5 @@
-# 大肥鱼 · B站白天不定时跑一轮（被 Windows 计划任务按随机延迟调用）
-$log = "D:\DaFeiYu\logs\bili-dayrun.log"
+﻿# 大肥鱼 · B站白天不定时跑一轮（被 Windows 计划任务按随机延迟调用）
+$log = "C:\DaFeiYu\logs\bili-dayrun.log"
 $runUri = "http://127.0.0.1:3080/api/bili-duty/run"
 $statusUri = "http://127.0.0.1:3080/api/bili-duty/status"
 $now = Get-Date
