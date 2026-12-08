@@ -19,6 +19,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# 本地版路径写死 D:\DaFeiYu（服务器版是 C:\DaFeiYu）。两套部署各自独立、各自回滚。
 $Root      = 'd:\DaFeiYu'
 $Logs      = Join-Path $Root 'logs'
 $TokenFile = Join-Path $Root 'data\qq\control-token.txt'
@@ -225,7 +226,7 @@ function Start-WeChatChannel {
   }
   if (-not (Test-Port 8082)) {
     if (-not $Quiet) { Write-Host '[微信] sidecar (8082)…' }
-    Start-Hidden 'wechat-sidecar' (Join-Path $Root 'packages\dafeiyu-wechat\sidecar') "$Py wechat_sidecar.py"
+    Start-Hidden 'wechat-sidecar' (Join-Path $Root 'packages\dafeiyu-wechat\sidecar') "`"$Py`" wechat_sidecar.py"
     if (-not (Wait-Port 8082 30)) {
       Write-Host '[微信] sidecar 30 秒内没就绪，先不起适配器；看 logs\wechat-sidecar.err.log。'
       return

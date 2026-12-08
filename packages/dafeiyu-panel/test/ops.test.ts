@@ -560,7 +560,7 @@ describe("一键重启 NapCat", () => {
   it("先 taskkill 再后台起 launcher，6099 起来后回 webui/QQ 进程数", async () => {
     const dataQq = join(dir, "data", "qq");
     await mkdir(dataQq, { recursive: true });
-    await writeFile(join(dataQq, "bot-account.txt"), "2762309558\n", "utf8");
+    await writeFile(join(dataQq, "bot-account.txt"), "1000000000\n", "utf8");
 
     const execCalls: { file: string; args: string[] }[] = [];
     const spawnCalls: { file: string; args: string[]; cwd: string }[] = [];
@@ -605,7 +605,7 @@ describe("一键重启 NapCat", () => {
     ]);
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0].file).toBe("cmd.exe");
-    expect(spawnCalls[0].args).toEqual(["/c", "echo.| launcher-user.bat -q 2762309558"]);
+    expect(spawnCalls[0].args).toEqual(["/c", "echo.| launcher-user.bat -q 1000000000"]);
     expect(spawnCalls[0].cwd).toBe(join(dir, "napcat-shell"));
 
     const list = await records();

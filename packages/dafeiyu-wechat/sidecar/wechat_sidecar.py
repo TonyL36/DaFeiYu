@@ -32,8 +32,11 @@ sidecar 只回传微信库里读到的原始事实。
 """
 
 from __future__ import annotations
+
 import contextlib
 import ctypes
+import html
+import re
 from ctypes import wintypes
 import hmac
 import json
@@ -83,6 +86,8 @@ _db_lock = threading.Lock()
 
 _gui: Any = None
 _gui_error = ""
+# 建 GUI 时的屏幕分辨率；RDP ↔ console 切换后分辨率变了要重建校准。
+_gui_screen: Optional[Tuple[int, int]] = None
 # 所有 GUI 操作必须串行：UIA 点击 / 坐标点击都不可并发
 _gui_lock = threading.RLock()
 
@@ -90,7 +95,7 @@ _gui_lock = threading.RLock()
 # 1) 每次 GUI 操作最多排队 GUI_LOCK_TIMEOUT 秒，超时直接报忙，别把整条发送链钉死；
 # 2) 单个操作卡住超过 GUI_STUCK_SECONDS 就退出进程，交给看护任务重启。
 GUI_LOCK_TIMEOUT = float(os.environ.get("DAFEIYU_WECHAT_GUI_LOCK_TIMEOUT", "120"))
-GUI_STUCK_SECONDS = float(os.environ.get("DAFEIYU_WECHAT_GUI_STUCK_SECONDS", "300"))
+GUI_STUCK_SECONDS = float(os.environ.get("DAFEIYU_WECHAT_GUI_STUCK_SECONDS", "120"))
 _gui_depth = 0
 _gui_op_started = 0.0
 _gui_op_label = ""
@@ -150,6 +155,9 @@ _group_nick_lock = threading.Lock()
 # 绝不让异常冒泡到 Listener —— 回调抛错会被 Listener 耗尽重试后**推进水位**，
 # 那条消息就永久消失了（历史事故：12 条 dropped + ConnectionRefused）。
 PENDING_PATH = os.path.join(DATA_ROOT, "wechat", "pending_ingest.json")
+# 监听水位落仓库里（不再用 Windows 临时目录）：每次重启从 0 回放历史，
+# 群聊几千条历史会排在实时消息前面，表现就是「格物班一直不回」。
+WATERMARK_PATH = os.path.join(DATA_ROOT, "wechat", "listener_watermark.json")
 PENDING_MAX = 500
 _pending_lock = threading.Lock()
 _pending: List[Dict[str, Any]] = []
@@ -161,6 +169,8 @@ _last_ingest_error = ""
 # 看图：图片消息在推送前解密落盘，Node 侧读文件转 base64 交给视觉模型。
 # 只读本机已有的三档副本，不驱动界面；任何失败都只记日志，不能连累消息送达。
 IMAGE_DIR = os.path.join(DATA_ROOT, "wechat", "images")
+# 群文件只归档文档类：音频/视频不存（用户 2026-12-08 明确 MP3 不要）。
+AUDIO_VIDEO_EXT = {".mp3", ".m4a", ".wav", ".amr", ".silk", ".aac", ".ogg", ".flac", ".mp4", ".mov", ".avi", ".mkv"}
 IMAGE_MESSAGE_TYPES = ("图片",)
 _media: Any = None
 _media_error = ""
@@ -324,27 +334,73 @@ def _restore_wechat_window(hwnd: int) -> None:
     u.SetForegroundWindow(hwnd)
 
 
+def _screen_size() -> Tuple[int, int]:
+    """当前会话的屏幕像素（RDP 断开切到 console 时可能从 1920x1080 变成 1024x768）。"""
+    try:
+        u = ctypes.windll.user32
+        return (int(u.GetSystemMetrics(0)), int(u.GetSystemMetrics(1)))
+    except Exception:  # noqa: BLE001
+        return (0, 0)
+
+
+def _fit_window_to_screen(gui: Any) -> None:
+    """把微信主窗口收进当前屏幕：RDP/console 切换后分辨率可能变小，
+    窗口留在屏幕外时 UIA 点击和 OCR 截图都会落空（2026-12-08 现场）。"""
+    sw, sh = _screen_size()
+    if sw <= 0 or sh <= 0:
+        return
+    hwnd = int(getattr(gui, "main_hwnd", 0) or 0)
+    if not hwnd:
+        return
+    rect = wintypes.RECT()
+    if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return
+    w = rect.right - rect.left
+    h = rect.bottom - rect.top
+    max_w = max(480, sw - 24)
+    max_h = max(360, sh - 48)
+    new_w = min(w, max_w) if w > 0 else max_w
+    new_h = min(h, max_h) if h > 0 else max_h
+    x = max(0, min(rect.left, max(0, sw - new_w)))
+    y = max(0, min(rect.top, max(0, sh - new_h)))
+    if (new_w, new_h, x, y) != (w, h, rect.left, rect.top):
+        ctypes.windll.user32.MoveWindow(hwnd, x, y, new_w, new_h, True)
+        log(
+            "窗口超出屏幕（屏幕 %dx%d，窗口 %dx%d@%d,%d），已收进 (%d,%d,%d,%d)"
+            % (sw, sh, w, h, rect.left, rect.top, x, y, new_w, new_h)
+        )
+
+
 def get_gui() -> Any:
     """取全局 WeChatGUI（内部已做过窗口定位/布局校准缓存）。调用方必须持有 _gui_lock。
 
     窗口被最小化到托盘（隐藏）时，wechatauto 初始化会「未找到微信主窗口」——
     这里补一手：自己按类名/进程名找隐藏窗口 → 还原 → 用 hwnd 直接构造。
     """
-    global _gui, _gui_error
+    global _gui, _gui_error, _gui_screen
     if _gui is not None:
         try:
             if _gui.is_alive():
-                return _gui
+                current = _screen_size()
+                if _gui_screen and current != (0, 0) and current != _gui_screen:
+                    # 分辨率变了（RDP ↔ console）：校准缓存过期，必须重建 GUI。
+                    log("屏幕分辨率 %s → %s，重新校准微信 GUI" % (_gui_screen, current))
+                    _gui = None
+                else:
+                    return _gui
         except Exception:
             pass
-        log("微信主窗口已失效，重新绑定")
-        _gui = None
+        if _gui is not None:
+            log("微信主窗口已失效，重新绑定")
+            _gui = None
     com_init()
     from wechatauto import WeChatGUI
 
     try:
         _gui = WeChatGUI(calibrate=False)
         _gui_error = ""
+        _gui_screen = _screen_size()
+        _fit_window_to_screen(_gui)
         log("GUI 就绪：hwnd=%s" % getattr(_gui, "main_hwnd", "?"))
     except Exception as exc:  # noqa: BLE001
         hwnd = _find_wechat_main_hwnd_any()
@@ -354,6 +410,8 @@ def get_gui() -> Any:
                 time.sleep(0.6)
                 _gui = WeChatGUI(hwnd=hwnd, calibrate=False)
                 _gui_error = ""
+                _gui_screen = _screen_size()
+                _fit_window_to_screen(_gui)
                 log("GUI 就绪（还原隐藏窗口后重挂）：hwnd=%s" % hwnd)
                 return _gui
             except Exception as exc2:  # noqa: BLE001
@@ -473,6 +531,10 @@ def _ensure_send_visible(gui: Any) -> None:
     窗口还最小化着就找不到输入框。失败只记日志、不阻断发送（发送失败由
     `_map_response` 捕获，前置失败不该比「尝试发送」更致命）。
     """
+    try:
+        _fit_window_to_screen(gui)
+    except Exception as exc:  # noqa: BLE001
+        log("发送前置收窗失败（继续）：%s" % exc)
     try:
         gui.ensure_visible()
     except Exception as exc:  # noqa: BLE001
@@ -619,6 +681,14 @@ def prepare_window(
     win_y = WINDOW_Y if y is None else int(y)
     win_w = WINDOW_W if w is None else int(w)
     win_h = WINDOW_H if h is None else int(h)
+    # 面板里存的几何是按 1920x1080 调的；RDP 断开切 console 可能只有 1024x768，
+    # 直接 MoveWindow 会把窗口放到屏幕外（UIA/OCR 全落空）。这里收进当前屏幕。
+    _sw, _sh = _screen_size()
+    if _sw > 0 and _sh > 0:
+        win_w = max(480, min(win_w, _sw - 24))
+        win_h = max(360, min(win_h, _sh - 48))
+        win_x = max(0, min(int(win_x), _sw - win_w))
+        win_y = max(0, min(int(win_y), _sh - win_h))
     with _gui_guard():
         com_init()
         gui = get_gui()
@@ -776,6 +846,141 @@ def _attach_image_path(db: Any, payload: Dict[str, Any], msg: Dict[str, Any]) ->
         log("本机没有可用的图片副本，跳过看图 %s#%s" % (payload["session"], local_id))
         return
     payload["imagePath"] = os.path.abspath(path)
+
+
+# ---------------------------------------------------------------------------
+# 群文件归档：格物班/其他群传的文件按「月份 / 类型 / 发送人」分类存好
+# ---------------------------------------------------------------------------
+
+_file_index_lock = threading.Lock()
+
+
+def _gewu_group_id() -> str:
+    try:
+        with open(os.path.join(DATA_ROOT, "wechat", "gewu", "config.json"), "r", encoding="utf-8") as fh:
+            return str(json.load(fh).get("groupId") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_gewu_group(session: str) -> bool:
+    try:
+        with open(os.path.join(DATA_ROOT, "wechat", "gewu", "config.json"), "r", encoding="utf-8") as fh:
+            return str(json.load(fh).get("groupId") or "") == session
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _safe_name(value: str, fallback: str = "未命名") -> str:
+    text = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(value or "")).strip(" ._")
+    return (text or fallback)[:80]
+
+
+def _group_file_root(session: str) -> str:
+    if _is_gewu_group(session):
+        return os.path.join(DATA_ROOT, "wechat", "gewu", "files")
+    return os.path.join(DATA_ROOT, "wechat", "files", _safe_name(session, "group"))
+
+
+def _append_file_index(root: str, entry: Dict[str, Any]) -> None:
+    try:
+        os.makedirs(root, exist_ok=True)
+        with _file_index_lock:
+            with open(os.path.join(root, "index.jsonl"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception as exc:  # noqa: BLE001
+        log("文件索引写入失败：%s" % exc)
+
+
+def _save_group_media(db: Any, payload: Dict[str, Any], msg: Dict[str, Any], allow_images: bool = True) -> None:
+    """群消息里的文件/图片：下载到分类目录并记一行索引。
+
+    文件来自微信本机缓存（`msg/file/<月>/<原名>`），客户端没下载过就导不出来——
+    这种情况只记日志，不影响消息本身。图片只给格物班存（其它群量大且无用途）。
+    """
+    session = payload.get("session") or ""
+    if not session.endswith("@chatroom"):
+        return
+    local_id = msg.get("local_id")
+    if not isinstance(local_id, int) or db is None:
+        return
+    media = _get_media(db)
+    if media is None:
+        return
+    gewu = _is_gewu_group(session)
+    ltype = str(payload.get("type") or "")
+    content = str(payload.get("content") or "")
+    created_at = float(payload.get("createTime") or 0) or time.time()
+    month = time.strftime("%Y-%m", time.localtime(created_at))
+    sender = _safe_name(payload.get("senderName") or payload.get("senderWxid") or "未知")
+    root = _group_file_root(session)
+
+    def _publish(saved: str, kind: str, title: str) -> None:
+        final_dir = os.path.join(root, month, kind, sender)
+        os.makedirs(final_dir, exist_ok=True)
+        final = os.path.join(final_dir, _safe_name(title or os.path.basename(saved)))
+        try:
+            if os.path.abspath(saved) != os.path.abspath(final):
+                if os.path.exists(final):
+                    stem, ext = os.path.splitext(final)
+                    final = "%s-%s%s" % (stem, int(time.time()), ext)
+                os.replace(saved, final)
+        except Exception as exc:  # noqa: BLE001
+            log("群文件归档移动失败 %s：%s" % (saved, exc))
+            final = saved
+        _append_file_index(
+            root,
+            {
+                "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created_at)),
+                "chat": session,
+                "sender": payload.get("senderName") or payload.get("senderWxid") or "",
+                "kind": kind,
+                "title": title,
+                "localId": local_id if isinstance(local_id, int) else 0,
+                "path": final,
+            },
+        )
+        log("群文件已归档：%s" % final)
+
+    # 1) 文件 / 卡片：只看 appmsg 里 type=6（文件）和 74（文件消息），链接/卡片不存。
+    if "文件" in ltype or "链接" in ltype:
+        matched = re.search(r"<type>(\d+)</type>", content)
+        if not matched or matched.group(1) not in ("6", "74"):
+            return
+        title_match = re.search(r"<title>(.*?)</title>", content, re.S)
+        title = html.unescape(title_match.group(1)) if title_match else ""
+        # 音频/视频不归档（用户 2026-12-08：MP3 不要）；只留文档类。
+        if os.path.splitext(title or "")[1].lower() in AUDIO_VIDEO_EXT:
+            log("跳过音视频文件，不归档：%s" % (title or os.path.basename(title)))
+            return
+        try:
+            saved = media.download_file(
+                session, local_id, save_dir=os.path.join(root, month, "文档", sender), shard=payload.get("shard") or None
+            )
+        except Exception as exc:  # noqa: BLE001
+            log("群文件导出失败 %s#%s：%s: %s" % (session, local_id, type(exc).__name__, exc))
+            return
+        if not saved:
+            log("群文件未导出（微信本机没有缓存副本）%s#%s" % (session, local_id))
+            return
+        _publish(saved, "文档", title or os.path.basename(saved))
+        return
+
+    # 2) 图片：只存格物班，按发送人归档（作业截图/照片）。
+    if ltype == "图片" and gewu and allow_images and os.environ.get("DAFEIYU_WECHAT_SAVE_GEWU_IMAGES", "1") != "0":
+        try:
+            saved = media.download_image(
+                session,
+                local_id,
+                save_dir=os.path.join(root, month, "图片", sender),
+                tier="best",
+                shard=payload.get("shard") or None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log("群图片导出失败 %s#%s：%s: %s" % (session, local_id, type(exc).__name__, exc))
+            return
+        if saved:
+            _publish(saved, "图片", os.path.basename(saved))
 
 
 def _unroutable(payload: Dict[str, Any]) -> bool:
@@ -942,6 +1147,26 @@ def _on_new_message(msg: Dict[str, Any], _listener_obj: Any) -> None:
         db = _db
     payload = _to_sidecar_message(db, msg)
     _attach_image_path(db, payload, msg)
+    try:
+        _save_group_media(db, payload, msg)
+    except Exception as exc:  # noqa: BLE001 - 归档失败不挡消息
+        log("群媒体归档异常：%s: %s" % (type(exc).__name__, exc))
+    if _is_gewu_group(payload.get("session") or ""):
+        log(
+            "格物班新消息 %s type=%s sender=%s"
+            % (payload.get("localId"), payload.get("type"), payload.get("senderName") or payload.get("senderWxid"))
+        )
+    # 自己发的消息不回：sidecar 重启后 listener 可能把最近的旧消息再读一遍，
+    # 其中包含机器人自己发的；Node 侧身份还没就位时会当成 inbound（自问自答）。
+    try:
+        me = self_info(db) if db is not None else {}
+        self_wxid = str((me or {}).get("wxid") or "")
+        if self_wxid and payload.get("senderWxid") == self_wxid:
+            if VERBOSE:
+                log("跳过自己发的消息 %s#%s" % (payload.get("session"), payload.get("localId")))
+            return
+    except Exception:  # noqa: BLE001 - 取身份失败不拦消息
+        pass
     if VERBOSE:
         log("新消息 %s#%s type=%s" % (payload["session"], payload["localId"], payload["type"]))
     if _unroutable(payload):
@@ -986,6 +1211,70 @@ def _probe_control() -> Tuple[bool, str]:
         return False, "%s: %s" % (type(exc).__name__, exc)
 
 
+def archive_recent_files(session: str, limit: int = 200) -> Dict[str, Any]:
+    """回扫某群最近消息，把还没归档的文件/图片补存到分类目录（按 localId 去重）。"""
+    if not session.endswith("@chatroom"):
+        return {"ok": False, "reason": "只支持群聊"}
+    try:
+        db = get_db()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": "%s: %s" % (type(exc).__name__, exc)}
+    rows = db.get_messages(session, limit=max(1, min(int(limit), 2000))) or []
+    root = _group_file_root(session)
+    seen = set()
+    try:
+        with open(os.path.join(root, "index.jsonl"), "r", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    item = json.loads(line)
+                    seen.add((item.get("chat"), int(item.get("localId") or 0)))
+                except Exception:
+                    continue
+    except FileNotFoundError:
+        pass
+    saved = 0
+    for row in rows:
+        local_id = row.get("local_id")
+        if not isinstance(local_id, int) or (session, local_id) in seen:
+            continue
+        try:
+            payload = _to_sidecar_message(db, row)
+            payload["session"] = session
+            _save_group_media(db, payload, row, allow_images=False)
+            saved += 1
+        except Exception as exc:  # noqa: BLE001
+            log("回扫归档失败 %s#%s：%s" % (session, local_id, exc))
+    return {"ok": True, "scanned": len(rows), "archived": saved, "root": root}
+
+
+def _initial_watermark(db: Any) -> Optional[Dict[str, int]]:
+    """首次启动（还没有水位文件）时不要从 0 回放：按每个会话最新一条消息定起跑线。
+
+    否则群聊几千条历史会一条条排队重放，实时消息排在最后——格物班「一次都不回」
+    就是这个现象（评论在补旧心得，新消息永远轮不到）。
+    """
+    if os.path.exists(WATERMARK_PATH):
+        return None
+    wm: Dict[str, int] = {}
+    try:
+        for s in db.get_sessions(limit=500):
+            user = str(s.get("username") or "")
+            if not user:
+                continue
+            try:
+                rows = db.get_messages(user, limit=1) or []
+                seqs = [int(r.get("sort_seq") or 0) for r in rows]
+                if seqs:
+                    wm[user] = max(seqs)
+            except Exception:  # noqa: BLE001 - 单个会话读失败不影响其它
+                continue
+    except Exception as exc:  # noqa: BLE001
+        log("初始化监听水位失败（按 0 开始）：%s: %s" % (type(exc).__name__, exc))
+        return None
+    log("首次启动：按最新消息初始化监听水位（%d 个会话）" % len(wm))
+    return wm
+
+
 def listener_start() -> Dict[str, Any]:
     global _listener, _listener_running, _listener_error
     with _listener_lock:
@@ -1009,8 +1298,28 @@ def listener_start() -> Dict[str, Any]:
                 interval=float(getattr(WxParam, "LISTEN_INTERVAL", 1) or 1),
                 max_retries=2,
                 retry_delay=1.0,
+                watermark=_initial_watermark(db),
+                watermark_file=WATERMARK_PATH,
             )
             lst.add_all(_on_new_message, discover=True)
+            # `add_all` 的首批 get_sessions 实测可能不全（只拿到 9 个会话）；没挂上回调的
+            # 会话在 _poll_once 里会被「直接推进水位」，消息就永久跳过了（格物班整群不回）。
+            # 这里显式补挂：全部会话 + 格物班群 id。
+            try:
+                for sess in db.get_sessions(limit=2000):
+                    user = str(sess.get("username") or "")
+                    if user:
+                        lst.add_listener(user, _on_new_message)
+            except Exception as exc:  # noqa: BLE001
+                log("显式补挂会话回调失败：%s" % exc)
+            gewu_gid = ""
+            try:
+                gewu_gid = _gewu_group_id()
+            except Exception:  # noqa: BLE001
+                pass
+            if gewu_gid:
+                lst.add_listener(gewu_gid, _on_new_message)
+                log("已显式挂上格物班群回调：%s" % gewu_gid)
             lst.start()
             _listener = lst
             _listener_running = True
@@ -1138,6 +1447,8 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 self._json(200, self._send_group(body))
             elif path == "/send-image":
                 self._json(200, self._send_image(body))
+            elif path == "/archive-files":
+                self._json(200, archive_recent_files(str(body.get("chat") or ""), int(body.get("limit") or 200)))
             elif path == "/listener/start":
                 self._json(200, listener_start())
             elif path == "/listener/stop":
@@ -1202,6 +1513,18 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 payload["dbReady"] = True
             except Exception as exc:  # noqa: BLE001
                 payload["dbError"] = str(exc)
+        if _listener is not None:
+            try:
+                wm = _listener.watermark
+                payload["listenerWatermarkCount"] = len(wm)
+                # 群 ID / 主人 wxid 从本地配置读，不写死在源码里（公开仓库不能含真实账号）。
+                # 格物班群用 gewu/config.json 的 groupId；主人私聊用 self 的 wxid。
+                gewu = _gewu_group_id()
+                payload["listenerWatermarkGroup"] = wm.get(gewu, 0) if gewu else 0
+                self_wxid = str((payload.get("self") or {}).get("wxid") or "")
+                payload["listenerWatermarkPrivate"] = wm.get(self_wxid, 0) if self_wxid else 0
+            except Exception as exc:  # noqa: BLE001
+                payload["listenerWatermarkError"] = str(exc)
         elif _db_error:
             payload["dbError"] = _db_error
         if _gui_error:

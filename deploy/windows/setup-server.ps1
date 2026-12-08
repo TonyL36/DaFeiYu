@@ -20,7 +20,11 @@ param(
     [string]$Root = '',
     [string]$ArchivePassword = 'DFY2026pack',
     [switch]$SkipInstallers,
-    [switch]$NoStart
+    [switch]$NoStart,
+    # 回滚到指定备份目录名（如 .rollback-v2026.12.08-1）；不指定则列出可用回滚点
+    [string]$Rollback = '',
+    # 安装前不备份旧版本（默认会备份，用于回滚）
+    [switch]$NoBackup
 )
 
 $ErrorActionPreference = 'Continue'
@@ -48,11 +52,73 @@ Say "payload: $PayloadDir"
 $sevenZip = Join-Path $PayloadDir 'tools\7zr.exe'
 if (-not (Test-Path $sevenZip)) { throw "找不到 7zr.exe：$sevenZip" }
 
-# ---------------------------------------------------------------- 1. 目标目录
+# ---------------------------------------------------------------- 0.5 目标目录
 if (-not $Root) {
-    if (Test-Path 'D:\') { $Root = 'D:\DaFeiYu' } else { $Root = 'C:\DaFeiYu' }
+    # 版本包自带 RELEASE.json 声明目标（本地版 D:\、服务器版 C:\），优先用它；
+    # 没有则按当前机器是否有 D 盘推断（兼容老包）。
+    $relFile = Join-Path (Split-Path $PayloadDir -Parent) 'RELEASE.json'
+    if (Test-Path $relFile) {
+        try {
+            $rel = Get-Content $relFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($rel.targetRoot) { $Root = $rel.targetRoot }
+        } catch { Warn "RELEASE.json 解析失败，按磁盘推断" }
+    }
+    if (-not $Root) {
+        if (Test-Path 'D:\') { $Root = 'D:\DaFeiYu' } else { $Root = 'C:\DaFeiYu' }
+    }
 }
 Say "目标目录: $Root"
+$parent = Split-Path $Root -Parent
+if (-not (Test-Path $parent)) { throw "父目录不存在：$parent（先确认盘符）" }
+
+# ---------------------------------------------------------------- 0.6 回滚
+# 备份规则：安装前把整个旧目录改名成 .rollback-<版本>（同盘 rename，秒级且完整）。
+# 回滚规则：停服务 → 当前目录改名 .broken-<时间> → 备份目录改回 $Root → 重启服务。
+if ($Rollback) {
+    $bak = Join-Path $parent $Rollback
+    if (-not (Test-Path $bak)) {
+        $avail = @(Get-ChildItem $parent -Directory -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '.rollback-*' } | Select-Object -ExpandProperty Name)
+        throw "回滚点不存在：$bak`n可用回滚点：`n  " + ($avail -join "`n  ")
+    }
+    Say "回滚：$bak -> $Root"
+    # 停服务，避免文件占用
+    foreach ($tn in @('DaFeiYu','DaFeiYu-DSH','DaFeiYu-WeChat','DaFeiYu-WeChat-Watchdog')) {
+        schtasks /end /tn $tn 2>&1 | Out-Null
+    }
+    if (Test-Path $Root) {
+        $broken = Join-Path $parent (".broken-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        Rename-Item $Root $broken
+        Warn "当前版本已移到 $broken（确认回滚成功后可手动删除）"
+    }
+    Rename-Item $bak $Root
+    Ok "已回滚到 $Rollback"
+    schtasks /run /tn DaFeiYu 2>&1 | Out-Null
+    Write-Host '回滚完成，服务已拉起。' -ForegroundColor Green
+    exit 0
+}
+
+# 安装前备份旧版本
+$relForBackup = Join-Path (Split-Path $PayloadDir -Parent) 'RELEASE.json'
+$backupName = '.rollback-before-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+if (Test-Path $relForBackup) {
+    try { $backupName = '.rollback-' + ((Get-Content $relForBackup -Raw -Encoding UTF8 | ConvertFrom-Json).version) }
+    catch { }
+}
+if (-not $NoBackup -and (Test-Path $Root)) {
+    $old = Get-ChildItem $Root -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($old) {
+        $bak = Join-Path $parent $backupName
+        if (Test-Path $bak) { Remove-Item $bak -Recurse -Force }
+        Say "备份旧版本 -> $bak"
+        foreach ($tn in @('DaFeiYu','DaFeiYu-DSH','DaFeiYu-WeChat','DaFeiYu-WeChat-Watchdog')) {
+            schtasks /end /tn $tn 2>&1 | Out-Null
+        }
+        Rename-Item $Root $bak
+        Ok "旧版本已备份（回滚命令：setup-installer.ps1 -Rollback $backupName）"
+    }
+}
+
 New-Item -ItemType Directory -Path $Root -Force | Out-Null
 
 # ---------------------------------------------------------------- 2. 解压
