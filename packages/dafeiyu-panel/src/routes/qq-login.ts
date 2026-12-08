@@ -40,6 +40,17 @@ interface StatusView {
   isOffline?: unknown;
   loginError?: unknown;
   loginPhase?: unknown;
+  qrLoginAccepted?: unknown;
+  coreReady?: unknown;
+}
+
+// 磁盘 PNG 会跨进程留存；没有当前登录阶段时只接受刚生成不久的图片。
+const QRCODE_MAX_AGE_MS = 5 * 60_000;
+
+function displayStatus(data: unknown): StatusView {
+  const status = (data ?? {}) as StatusView;
+  const { isLogin, isOffline, loginError, loginPhase, qrLoginAccepted, coreReady } = status;
+  return { isLogin, isOffline, loginError, loginPhase, qrLoginAccepted, coreReady };
 }
 
 export function qqLoginRoutes(
@@ -50,6 +61,7 @@ export function qqLoginRoutes(
 ): QqLoginRoutes {
   /** 终态 / 同类失败只上报一次。 */
   const reported = new Set<string>();
+  let qrRequestedAt = 0;
 
   async function recordOnce(key: string, result: string): Promise<void> {
     if (reported.has(key)) return;
@@ -67,19 +79,29 @@ export function qqLoginRoutes(
     throw new HttpError(429, `${label} 过于频繁，请 ${waitSec} 秒后再试`);
   }
 
-  /** 登录态 + 快速登录账号 + 二维码图片，一次取齐（UI 一次渲染不再补请求）。 */
+  /** 登录态 + 快速登录账号 + 当前二维码图片；只读，不向 QQ 请求换码。 */
   async function snapshot(): Promise<NapCatResult> {
     const status = await client.call(NAPCAT_STATUS_PATH, {});
     if (!status.ok) return status;
 
-    const [quick, qr] = await Promise.all([client.call(NAPCAT_QUICK_LIST_PATH, {}), client.qrcodeImage()]);
+    const view = displayStatus(status.data);
+    const phase = view.loginPhase;
+    const canShowQr = view.isLogin !== true && view.qrLoginAccepted !== true &&
+      (phase === undefined || phase === "waiting_qrcode" || phase === "qrcode_scanned");
+    const [quick, qr] = await Promise.all([
+      client.call(NAPCAT_QUICK_LIST_PATH, {}),
+      canShowQr ? client.qrcodeImage() : Promise.resolve(null),
+    ]);
+    const generatedAt = qr ? Date.parse(qr.at) : Number.NaN;
+    const age = Date.now() - generatedAt;
+    const currentQr = generatedAt >= qrRequestedAt && age >= 0 && age <= QRCODE_MAX_AGE_MS ? qr : null;
     return {
       ...status,
       data: {
-        status: status.data,
+        status: view,
         accounts: quick.ok ? (quick.data ?? []) : [],
-        qrcode: qr?.dataUrl ?? null,
-        qrcodeAt: qr?.at ?? null,
+        qrcode: currentQr?.dataUrl ?? null,
+        qrcodeAt: currentQr?.at ?? null,
       },
     };
   }
@@ -128,11 +150,16 @@ export function qqLoginRoutes(
       return;
     }
 
-    // 先刷新二维码；刷新不成就退回「生成二维码」（两种上游状态各有一个入口）。
+    // RefreshQRcode 请求换码；GetQQLoginQrcode 只读取上游已经生成的二维码。
+    const requestedAt = Date.now();
     const refreshed = await client.call(NAPCAT_REFRESH_PATH, {});
-    const result = refreshed.ok ? refreshed : await client.call(NAPCAT_QRCODE_PATH, {});
+    if (refreshed.ok) qrRequestedAt = Math.max(qrRequestedAt, requestedAt);
+    const existing = !refreshed.ok && refreshed.reachable && refreshed.configured
+      ? await client.call(NAPCAT_QRCODE_PATH, {})
+      : null;
+    const result = existing?.ok ? existing : refreshed;
     await recordOnce(`start:${result.ok}`, result.ok ? "qrcode" : `reachable=${result.reachable} message=${result.message ?? result.error ?? "-"}`);
-    sendJson(res, 200, result.ok ? await snapshot() : result);
+    sendJson(res, 200, result.ok ? await snapshot() : { ...result, data: null });
   };
 
   const poll: Handler = async (req, res) => {
@@ -148,8 +175,11 @@ export function qqLoginRoutes(
     }
 
     if (body.refresh === true) {
+      const requestedAt = Date.now();
       const refreshed = await client.call(NAPCAT_REFRESH_PATH, {});
-      if (!refreshed.ok) {
+      if (refreshed.ok) {
+        qrRequestedAt = Math.max(qrRequestedAt, requestedAt);
+      } else {
         await recordOnce(`refresh-failed:${refreshed.message ?? refreshed.error ?? "-"}`, `refresh-failed:${refreshed.message ?? refreshed.error ?? "-"}`);
       }
     }

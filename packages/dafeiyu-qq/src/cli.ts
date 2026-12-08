@@ -16,6 +16,9 @@ import { MemoryStore, routerSummarizer } from "./memory";
 import { MissedService, STARTUP_LOOKBACK_MS, STARTUP_MAX_WINDOW_MS } from "./missed";
 import { ScheduleDeliverer } from "./scheduler";
 
+// 启动阶段日志：launcher 隐藏启动时若卡住，日志尾部能定位卡在哪一步（2026-12-07 两次开机启动挂起就是靠这个排查）。
+console.log("[dafeiyu-qq] 启动：开始加载模块…");
+
 const port = Number(process.env.DAFEIYU_QQ_PORT ?? 8080);
 const routerUrl = process.env.DAFEIYU_ROUTER_URL ?? "http://localhost:8787/v1";
 const accessToken = process.env.DAFEIYU_QQ_ACCESS_TOKEN;
@@ -49,6 +52,8 @@ if (!process.env.DAFEIYU_QQ_GROUPS) {
 const configStore = new ConfigStore({ file: resolve(repoRoot, "data", "qq", "config.json") });
 let config = configStore.get();
 
+console.log(`[dafeiyu-qq] 启动：配置就绪（主人=${config.ownerQQ}，端口=${port}）`);
+
 const archiveOff = /^(0|off|false|no)$/i.test(String(process.env.DAFEIYU_ARCHIVE ?? "").trim());
 const archiveDir = process.env.DAFEIYU_ARCHIVE_DIR ?? resolve(repoRoot, "data", "archive");
 const archive = archiveOff ? undefined : new Archive({ root: archiveDir });
@@ -81,6 +86,7 @@ const history = new ConversationStore({
 });
 const memory = new MemoryStore({ dir: memoryDir, summarize: routerSummarizer(routerUrl) });
 
+console.log("[dafeiyu-qq] 启动：创建适配器（含 Agent 引导）…");
 const adapter = new QQAdapter({
   port,
   routerUrl,
@@ -97,6 +103,7 @@ const adapter = new QQAdapter({
 });
 
 // eslint-disable-next-line no-console
+console.log("[dafeiyu-qq] 启动：适配器已创建，开始监听");
 console.log(`[dafeiyu-qq] reverse-WS server on ws://localhost:${port}`);
 // eslint-disable-next-line no-console
 console.log(`[dafeiyu-qq] forwarding to router at ${routerUrl}`);
@@ -153,8 +160,12 @@ function applyPushBridge(next: QqConfig): void {
     return;
   }
 
-  const reportDir = process.env.DAFEIYU_BILI_REPORT_DIR ?? "d:/DaFeiYu/.dsh/bili-duty/out";
-  const seenPath = process.env.DAFEIYU_BILI_SEEN_PATH ?? "d:/DaFeiYu/.dsh/bili-duty/seen.md";
+  // 默认路径必须跟着仓库走：2026-12-07 仓库从 D:\DaFeiYu 迁到 C:\DaFeiYu 后，
+  // 这里写死 d:/... 导致日报桥读不到报告、整条推送静默失效（不报错）。用 repoRoot 派生。
+  const reportDir =
+    process.env.DAFEIYU_BILI_REPORT_DIR ?? resolve(repoRoot, ".dsh", "bili-duty", "out");
+  const seenPath =
+    process.env.DAFEIYU_BILI_SEEN_PATH ?? resolve(repoRoot, ".dsh", "bili-duty", "seen.md");
   const intervalMs = Number(process.env.DAFEIYU_BILI_PUSH_INTERVAL_MS ?? 60_000);
   const makeSend = (kind: "日报" | "评论") => (uid2: number, text: string) => {
     const ok = adapter.sendPrivate(uid2, text);

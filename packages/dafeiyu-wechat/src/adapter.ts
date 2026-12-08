@@ -60,6 +60,17 @@ const MENTION_REPLY_SCORE = 70;
 export const IMAGE_UNSUPPORTED_REPLY =
   "图我收到了，但我这会儿还看不出内容。你直接说想让我看哪儿，或者把关键信息打给我。";
 
+/**
+ * 出站前兜底剥掉表情标记：`[sticker:xx]` / `[表情包:xx]`（半角或全角冒号）。
+ * 解析失败、表情没发出、模型多写了一个标记时，都不能让它以字面文本发到微信里。
+ */
+export function stripStickerMarks(text: string): string {
+  return text
+    .replace(/\[(?:sticker|表情包)[:：][^\]\n]{1,80}\]/gu, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 /** 看图行为指引：先读懂图想表达什么，再结合对话回应，而不是逐字描述画面。 */
 const VISION_GUIDANCE =
   "对方发来图片时：先读懂它想表达的内容或情绪，再结合上面的对话给出回应，" +
@@ -531,6 +542,9 @@ export class WeChatAdapter implements Channel {
 
   /** 统一通道发送：切分 → 全局串行 → sidecar。 */
   send(target: OutboundTarget, text: string): Promise<SendResult> {
+    if (!this.config.enabled) {
+      return Promise.resolve({ ok: false, reason: "微信通道已关闭（enabled=false），不操控微信" });
+    }
     if (!isValidTarget(target)) return Promise.resolve({ ok: false, reason: "非法的发送目标" });
     this.noteSelfReply(text);
     const run = this.sendChain.then(() => this.doSend(target, text));
@@ -594,7 +608,7 @@ export class WeChatAdapter implements Channel {
   ): Promise<OutboundSegment[]> {
     const plain = toPlainText(text);
     const toText = (input: string): OutboundSegment[] =>
-      splitForWeChat(input).map((t) => ({ kind: "text", text: t }));
+      splitForWeChat(stripStickerMarks(input)).map((t) => ({ kind: "text", text: t }));
 
     if (scene !== "private" || !this.sticker || !/\[sticker:/i.test(plain)) {
       // 群聊 / 无表情服务 / 没有标记：剥掉偶发的表情标记，按纯文字发。
@@ -645,12 +659,15 @@ export class WeChatAdapter implements Channel {
         const path = await this.sticker.ensureFile(seg.sticker ?? seg.ref);
         const resp = await this.sidecar.sendImage(target.id, path);
         if (resp.ok) return resp;
-        this.log(`[dafeiyu-wechat] 表情发送失败，降级为文字：${resp.reason ?? "未知原因"}`);
+        this.log(`[dafeiyu-wechat] 表情发送失败：${resp.reason ?? "未知原因"}`);
       } catch (err) {
-        this.log(`[dafeiyu-wechat] 表情准备失败，降级为文字：${(err as Error).message}`);
+        this.log(`[dafeiyu-wechat] 表情准备失败：${(err as Error).message}`);
       }
     }
-    return this.sidecar.send(target.id, `[表情包:${seg.ref}]`);
+    // 发不出去就跳过这一段，**绝不**把 `[表情包:x]` 当字面文本发出去
+    // （2026-12-08 用户反馈：微信里出现 `[sticker:羡慕]` 字面标记；根因之一是这里的降级）。
+    this.log(`[dafeiyu-wechat] 表情「${seg.ref}」未发出，已跳过（不发字面标记）`);
+    return { ok: true, reason: "sticker-skipped" };
   }
 
   private async doSendSticker(target: OutboundTarget, ref: string): Promise<SendResult> {
@@ -807,11 +824,19 @@ export class WeChatAdapter implements Channel {
       styleFragment,
       text,
     );
-    if (!outcome) return { action: "failed", reason: "Agent 未产出回复" };
+    if (!outcome) {
+      this.log(`[dafeiyu-wechat] Agent 未产出回复（${sceneLabel}）`);
+      return { action: "failed", reason: "Agent 未产出回复" };
+    }
     if (outcome.kind === "done") return outcome.result;
 
     const sent = await this.send(target, outcome.text);
-    if (!sent.ok) return { action: "failed", reason: sent.reason };
+    if (!sent.ok) {
+      // 发送失败必须留痕：以前这里静默返回 failed，只在控制口日志里才看得到。
+      this.log(`[dafeiyu-wechat] 发送失败（${sceneLabel}）：${sent.reason ?? "未知原因"}`);
+      return { action: "failed", reason: sent.reason };
+    }
+    this.log(`[dafeiyu-wechat] -> ${sceneLabel}: ${outcome.text.slice(0, 60)}`);
 
     route.afterReply?.(inbound);
     this.remember(inbound.conversationKey, outcome.rememberUser, outcome.text);

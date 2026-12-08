@@ -729,3 +729,84 @@ export interface QQAnswerMissedResponse {
   at?: string;
   [key: string]: unknown;
 }
+
+/* ---------- 通道运维 / 一键修复（GET /api/ops/status 与四个 POST） ---------- */
+
+/** 端口自检的一行。 */
+export interface OpsPortView {
+  name: string;
+  port: number;
+  listening: boolean;
+}
+
+/** 目录完整性：Low 才需要修；Unknown = icacls 读不到（超时 / 无权限）。 */
+export type OpsIntegrityView = "Medium" | "Low" | "Unknown";
+
+/** GET /api/ops/status：只读自检，聚合 8 个端口 + 进程数 + QQ 版本 / 完整性 / 热更新。 */
+export interface OpsStatusResponse {
+  ok: boolean;
+  at: string;
+  ports: OpsPortView[];
+  processes: { qq: number | null; napcatBoot: number | null };
+  qq: {
+    adapterOnline: boolean;
+    napcatWebui: boolean;
+    version: string | null;
+    integrity: OpsIntegrityView;
+    hotUpdateReady: string;
+    /** 面板有没有读到 QQ 控制口令牌；没有时 adapterOnline 无从判断。 */
+    configured: boolean;
+  };
+  warnings: string[];
+}
+
+/** POST /api/ops/restart-qq-adapter 的响应。 */
+export interface OpsRestartAdapterResponse {
+  ok: boolean;
+  waitedMs: number;
+  /** 令牌没配置时为 null；否则是控制口 /internal/health 的 online。 */
+  health: { online: boolean } | null;
+  logTail: string[];
+  error?: string;
+}
+
+/** POST /api/ops/restart-napcat 的响应。 */
+export interface OpsRestartNapcatResponse {
+  ok: boolean;
+  waitedMs: number;
+  qqProcs: number | null;
+  webui: boolean;
+  note?: string;
+  killExitCode?: number | null;
+  error?: string;
+}
+
+/** 热更新配置里与 NapCat 兼容性相关的那几个字段。 */
+export interface OpsHotUpdateView {
+  readyVersion: string;
+  readyType: string;
+  unzipRetryCount: number;
+}
+
+/** POST /api/ops/fix-hotupdate 的响应。 */
+export interface OpsFixHotupdateResponse {
+  ok: boolean;
+  before?: OpsHotUpdateView;
+  after?: OpsHotUpdateView;
+  error?: string;
+}
+
+/** POST /api/ops/fix-integrity 的每条 icacls 结果。 */
+export interface OpsFixIntegrityRow {
+  name: string;
+  target: string;
+  exitCode: number;
+  output: string;
+}
+
+/** POST /api/ops/fix-integrity 的响应。 */
+export interface OpsFixIntegrityResponse {
+  ok: boolean;
+  results: OpsFixIntegrityRow[];
+  error?: string;
+}

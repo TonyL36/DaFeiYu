@@ -92,11 +92,11 @@ describe("静态托管", () => {
     expect(res.body).toBe(INDEX_HTML);
   });
 
-  it("带 hash 的资源不需要 token，类型正确且可缓存", async () => {
+  it("带 hash 的资源不需要 token，类型正确且不缓存（本地面板避免旧 bundle）", async () => {
     const res = await request("/assets/app.js");
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toContain("text/javascript");
-    expect(res.headers["cache-control"]).toContain("max-age");
+    expect(res.headers["cache-control"]).toContain("no-store");
   });
 
   it("无扩展名的前端路由回 index.html", async () => {

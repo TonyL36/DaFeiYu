@@ -284,7 +284,7 @@ describe("表情包（仅私聊）", () => {
     expect(sidecar.images).toEqual([{ to: OWNER, path: "/fake/开心.gif" }]);
   });
 
-  it("表情发送失败时降级为文字占位，不让整条回复失败", async () => {
+  it("表情发送失败时跳过该段，不发 [表情包:x] 字面", async () => {
     const sidecar = makeSidecar({ ok: true }, { ok: false, reason: "窗口未就绪" });
     const { adapter } = makeAdapter({
       sidecar,
@@ -293,7 +293,23 @@ describe("表情包（仅私聊）", () => {
     });
     const result = await adapter.ingest(makeMessage());
     expect(result.action).toBe("replied");
-    expect(sidecar.sends.map((s) => s.text)).toEqual(["好耶", "[表情包:开心]"]);
+    expect(sidecar.sends.map((s) => s.text)).toEqual(["好耶"]);
+    expect(sidecar.sends.some((s) => s.text.includes("表情包"))).toBe(false);
+  });
+
+  it("解析残留的 [sticker:xx] 文本也会被剥掉（微信旧拷贝的漏点）", async () => {
+    const leaky: StickerPort = {
+      ...makeSticker(),
+      // 旧版 parseReply 未命中时会把标记留在 text 段里；出站必须再兜一层。
+      parseReply: async () => [{ type: "text", text: "羡慕你能亲眼看到。[sticker:羡慕]" }],
+    };
+    const { adapter, sidecar } = makeAdapter({
+      agent: makeAgent("羡慕你能亲眼看到。[sticker:羡慕]").agent,
+      sticker: leaky,
+    });
+    const result = await adapter.ingest(makeMessage());
+    expect(result.action).toBe("replied");
+    expect(sidecar.sends.map((s) => s.text)).toEqual(["羡慕你能亲眼看到。"]);
   });
 
   it("用户说「发个开心表情包」直接发图，不惊动 Agent", async () => {

@@ -396,9 +396,15 @@ export class StickerKit {
     let last = 0
     for (const m of text.matchAll(MARK)) {
       const s = await this.pick(m[1])
-      if (!s) continue
       if (m.index! > last) out.push({ type: 'text', text: text.slice(last, m.index) })
-      out.push({ type: 'sticker', ref: m[1], sticker: s })
+      if (s) {
+        out.push({ type: 'sticker', ref: m[1], sticker: s })
+      } else {
+        // 解析不出来就把标记丢掉，别让它作为正文发出去。
+        // （QQ 侧 2026-11-29 修过同一处；微信这份拷贝当时漏了，导致微信里出现
+        //   `[sticker:羡慕]` 这样的字面文本。）
+        this.log(`sticker 标记未命中，已丢弃：${m[1]}`, 'warn')
+      }
       last = m.index! + m[0].length
     }
     if (last < text.length) out.push({ type: 'text', text: text.slice(last) })

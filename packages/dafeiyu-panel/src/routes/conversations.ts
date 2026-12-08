@@ -235,6 +235,93 @@ export interface ConversationRoutes {
   detail: Handler;
 }
 
+/** 一个会话的完整快照（导出与详情共用；内容未脱敏，调用方负责 redact）。 */
+export interface ConversationSnapshot {
+  key: string;
+  scope: ConversationScope;
+  displayName: string | null;
+  relation: RelationKind | null;
+  relationTitle: string | null;
+  personId: string | null;
+  messages: ChatMessageView[];
+  summary: string;
+  segments: MemorySegmentView[];
+  notebook: NotebookItemView[];
+  updatedAt: string;
+}
+
+/** 读取一个会话的逐字 + 记忆；文件不存在返回 null（不抛 404，导出「全部」时跳过即可）。 */
+export async function loadConversation(
+  paths: ReadOnlyPaths,
+  key: string,
+  channel: ConversationChannel,
+  relationsFile?: string,
+): Promise<ConversationSnapshot | null> {
+  const file = resolveChatFile(paths, key, channel);
+  let text: string;
+  try {
+    text = await readFile(file, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  const dir = memoryDirOf(paths, channel);
+  const base = encodeKey(key);
+  const segments = parseSegments(await readTextOrEmpty(join(dir, `${base}.segments.jsonl`)));
+  const summary = (await readTextOrEmpty(join(dir, `${base}.summary.md`))).trim();
+  const notebook = parseNotebook(await readTextOrEmpty(join(dir, `${base}.notebook.jsonl`)));
+  const scope = parseKey(key);
+  const contactNames = channel === "wechat" ? await readContactNames(paths) : {};
+  const relations = relationsFile ? await readRelations(relationsFile) : { version: 2 as const, people: [] };
+  const rel = relationFor(relationIndex(relations), key, scope);
+  let updatedAt = "";
+  try {
+    updatedAt = (await stat(file)).mtime.toISOString();
+  } catch {
+    updatedAt = "";
+  }
+  return {
+    key,
+    scope,
+    displayName: displayNameOf(scope, contactNames),
+    relation: rel?.relation ?? null,
+    relationTitle: rel?.title ?? null,
+    personId: rel?.personId ?? null,
+    messages: parseMessages(text),
+    summary,
+    segments,
+    notebook,
+    updatedAt,
+  };
+}
+
+/** 目录里的会话 key（过滤 L1/L2/小本本，与列表口径一致）。 */
+export async function listConversationKeys(
+  paths: ReadOnlyPaths,
+  channel: ConversationChannel,
+): Promise<string[]> {
+  const dir = memoryDirOf(paths, channel);
+  let names: string[] = [];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return [];
+  }
+  const keys: string[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".jsonl") || name.endsWith(".segments.jsonl") || name.endsWith(".notebook.jsonl")) {
+      continue;
+    }
+    try {
+      keys.push(decodeURIComponent(name.slice(0, -".jsonl".length)));
+    } catch {
+      /* 坏文件名跳过 */
+    }
+  }
+  return keys;
+}
+
 /** 私聊会话才挂「关系」；群聊没有关系这一档。 */
 function relationFor(
   index: Record<string, { personId: string; relation: RelationKind; title: string }>,

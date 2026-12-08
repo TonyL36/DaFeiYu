@@ -1,4 +1,4 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
   注册「登录自启 + 每 10 分钟看护」计划任务。
   用法：powershell -ExecutionPolicy Bypass -File deploy\windows\register-startup.ps1

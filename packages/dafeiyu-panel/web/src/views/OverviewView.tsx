@@ -1,9 +1,25 @@
-/** 总览：一句话回答「现在一切正常吗？」——面板 / QQ / 微信 / B站 四在线指示 + 审计链 + 日报本轮结果。 */
-import { api } from "../api";
-import { Badge, Btn, Card, Notice, Stat, type Tone } from "../components/ui";
+/** 总览：一句话回答「现在一切正常吗？」——面板 / QQ / 微信 / B站 四在线指示 + 审计链 + 日报本轮结果 + 通道运维。 */
+import { useState } from "react";
+import {
+  api,
+  errorText,
+  opsFixHotupdate,
+  opsFixIntegrity,
+  opsRestartNapcat,
+  opsRestartQqAdapter,
+  opsStatus,
+} from "../api";
+import { Badge, Btn, Card, ConfirmButton, LogLines, Notice, Stat, type Tone } from "../components/ui";
 import { fmtDuration, fmtTime } from "../lib/format";
 import { usePoll } from "../lib/hooks";
-import type { BiliStatusData, HealthResponse, QQStateData, Upstream, WeChatStateData } from "../types";
+import type {
+  BiliStatusData,
+  HealthResponse,
+  OpsStatusResponse,
+  QQStateData,
+  Upstream,
+  WeChatStateData,
+} from "../types";
 
 export function OverviewView({
   onOpenDuty,
@@ -203,7 +219,7 @@ export function OverviewView({
               <Stat
                 label="监听线程"
                 value={wechatData.listenerRunning ? "运行中" : "已停"}
-                tone={wechatData.listenerRunning ? "ok" : "warn"}
+                tone={wechatData.listenerRunning && wechatData.clientAlive ? "ok" : "warn"}
               />
               <Stat label="自动回复" value={wechatData.agentEnabled ? "开" : "关"} />
               <Stat label="受限回复" value={wechatData.guestAgentEnabled ? "开" : "关"} />
@@ -249,6 +265,8 @@ export function OverviewView({
         </Card>
       </div>
 
+      <OpsCard />
+
       <div className="toolbar">
         <Badge tone={verdict.tone}>总览</Badge>
         <Btn className="btn-sm" onClick={() => void health.refresh()}>
@@ -275,4 +293,220 @@ export function OverviewView({
 function upstreamHealthy(upstream: Upstream | null | undefined): boolean {
   if (!upstream) return true;
   return upstream.ok || upstream.configured === false;
+}
+
+/* ---------- 通道运维 / 一键修复 ---------- */
+
+/** warning 文案 → 红条还是黄条（硬故障红、可能降级黄）。 */
+function opsWarningTone(text: string): Tone {
+  return /未就绪|未运行|未连上|降级|热更新|未配置/.test(text) ? "danger" : "warn";
+}
+
+function adapterResultText(waitMs: number, health: { online: boolean } | null): string {
+  const waited = fmtDuration(waitMs);
+  const healthText = health
+    ? health.online
+      ? "控制口健康：在线"
+      : "控制口可达，但 QQ 还没连上 NapCat"
+    : "面板没配 QQ 控制口令牌，未探测健康";
+  return `QQ 适配器已恢复：8081 在 ${waited} 后监听，${healthText}。`;
+}
+
+/**
+ * 通道运维：启动 / 重启 / 自检 / 修复全在面板上点，不用再手工敲命令、点 .bat。
+ *
+ * 只读自检走 GET /api/ops/status（不打扰）；四个动作都是 POST，走 sudo 第五道闸（二次密码），
+ * 其中重启 NapCat / 修复完整性 / 清除热更新是危险操作，先来一次按钮内的二次确认。
+ */
+function OpsCard() {
+  const ops = usePoll(() => opsStatus(), 20_000);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [result, setResult] = useState<{ tone: Tone; text: string; logTail?: string[] } | null>(null);
+
+  const data: OpsStatusResponse | null = ops.data;
+  const disabled = busy !== null;
+
+  async function run(
+    key: string,
+    task: () => Promise<{ tone: Tone; text: string; logTail?: string[] }>,
+  ): Promise<void> {
+    setBusy(key);
+    setResult(null);
+    try {
+      setResult(await task());
+    } catch (error) {
+      setResult({ tone: "danger", text: errorText(error) });
+    } finally {
+      setBusy(null);
+      void ops.refresh();
+    }
+  }
+
+  function restartAdapter(): void {
+    void run("adapter", async () => {
+      const res = await opsRestartQqAdapter();
+      if (!res.ok) {
+        return {
+          tone: "danger",
+          text: res.error ?? "重启超时：8081 还没监听，先看下面的日志尾行。",
+          logTail: res.logTail,
+        };
+      }
+      return { tone: "ok", text: adapterResultText(res.waitedMs, res.health), logTail: res.logTail };
+    });
+  }
+
+  function restartNapcat(): void {
+    void run("napcat", async () => {
+      const res = await opsRestartNapcat();
+      if (!res.ok) {
+        return {
+          tone: "danger",
+          text: res.error ?? "重启 NapCat 超时：6099 还没监听，先看 logs/napcat.out.log。",
+        };
+      }
+      return {
+        tone: "ok",
+        text: `NapCat 已重启：6099 在 ${fmtDuration(res.waitedMs)} 后监听，QQ 进程 ${res.qqProcs ?? "-"} 个。${
+          res.note ?? "重启后可能需要在 NapCat WebUI 扫码。"
+        }`,
+      };
+    });
+  }
+
+  function fixHotupdate(): void {
+    void run("hotupdate", async () => {
+      const res = await opsFixHotupdate();
+      if (!res.ok) return { tone: "danger", text: res.error ?? "清除待应用热更新失败" };
+      const before = res.before?.readyVersion ?? "";
+      return {
+        tone: "ok",
+        text: before
+          ? `已清除待应用热更新：${before} → （空）。QQ 不会再自动升级，NapCat 兼容性保住了。`
+          : "本来就没有待应用的热更新；已重新确认为空串。",
+      };
+    });
+  }
+
+  function fixIntegrity(): void {
+    void run("integrity", async () => {
+      const res = await opsFixIntegrity();
+      const codes = res.results.map((row) => `${row.name} exit=${row.exitCode}`).join("；");
+      if (!res.ok) {
+        return { tone: "danger", text: `${res.error ?? "修复目录完整性失败"}（${codes}）` };
+      }
+      return { tone: "ok", text: `目录完整性已修回 Medium（${codes}）。之前被降级的注入 DLL 现在能正常加载。` };
+    });
+  }
+
+  return (
+    <Card
+      title="通道运维"
+      sub={
+        data
+          ? `更新于 ${fmtTime(data.at)} · 启动 / 重启 / 自检 / 修复都能在这里点`
+          : "正在自检端口与进程…"
+      }
+      actions={
+        <Btn className="btn-sm" onClick={() => void ops.refresh()} disabled={ops.loading || disabled}>
+          {ops.loading ? "刷新中…" : "刷新状态"}
+        </Btn>
+      }
+    >
+      {ops.error && <p className="error-text">{ops.error}</p>}
+      {!data && !ops.error && <p className="muted">读取中…</p>}
+
+      {data && (
+        <>
+          <div className="chips">
+            {data.ports.map((item) => (
+              <span
+                key={item.name}
+                className={`chip${item.listening ? " chip-active" : ""}`}
+                title={`${item.name} · 127.0.0.1:${item.port}`}
+              >
+                <span className={item.listening ? "t-ok" : "t-danger"}>●</span>
+                <span>{item.name}</span>
+                <span className="chip-hint">{item.port}</span>
+              </span>
+            ))}
+          </div>
+
+          <div className="stat-row">
+            <Stat
+              label="QQ 适配器"
+              value={data.qq.adapterOnline ? "在线" : data.qq.configured ? "未连上" : "未配置令牌"}
+              tone={data.qq.adapterOnline ? "ok" : "warn"}
+            />
+            <Stat
+              label="NapCat WebUI"
+              value={data.qq.napcatWebui ? "在听" : "没在听"}
+              tone={data.qq.napcatWebui ? "ok" : "warn"}
+            />
+            <Stat label="QQ 版本" value={data.qq.version ?? "-"} />
+            <Stat
+              label="目录完整性"
+              value={data.qq.integrity}
+              tone={data.qq.integrity === "Low" ? "danger" : data.qq.integrity === "Unknown" ? "warn" : "ok"}
+            />
+            <Stat
+              label="待应用热更新"
+              value={data.qq.hotUpdateReady || "无"}
+              tone={data.qq.hotUpdateReady ? "danger" : "ok"}
+            />
+            <Stat
+              label="QQ / 引导进程"
+              value={`${data.processes.qq ?? "-"} / ${data.processes.napcatBoot ?? "-"}`}
+            />
+          </div>
+
+          {data.warnings.map((text) => (
+            <Notice key={text} tone={opsWarningTone(text)} title={text} />
+          ))}
+          {!data.qq.configured && (
+            <p className="muted small">
+              没读到 QQ 控制口令牌（环境变量与 data/qq/control-token.txt 都没有），“适配器在线”无法判断。
+              重启适配器时会把读到的令牌写进新进程的环境。
+            </p>
+          )}
+        </>
+      )}
+
+      <div className="toolbar">
+        <Btn className="btn-sm" variant="primary" onClick={restartAdapter} disabled={disabled}>
+          {busy === "adapter" ? "重启中…（最多 60 秒）" : "重启 QQ 适配器"}
+        </Btn>
+        <ConfirmButton
+          label="重启 NapCat"
+          confirmLabel="确认重启（会先关掉本机 QQ）"
+          onConfirm={restartNapcat}
+          disabled={disabled}
+          title="会先关掉本机 QQ 进程，重启后可能需要在 NapCat WebUI 扫码"
+        />
+        <ConfirmButton
+          label="清除待应用热更新"
+          confirmLabel="确认清除热更新标记"
+          onConfirm={fixHotupdate}
+          disabled={disabled}
+          title="QQ 自动升级会破坏 NapCat 兼容"
+        />
+        <ConfirmButton
+          label="修复目录完整性"
+          confirmLabel="确认修复（可能需要管理员）"
+          onConfirm={fixIntegrity}
+          disabled={disabled}
+          title="把仓库目录与 napcat-shell 的完整性级别修回 Medium"
+        />
+      </div>
+      <p className="muted small">
+        重启适配器 / NapCat 最多各等 60 / 90 秒；修复目录完整性需要面板以管理员身份运行，否则会如实失败。
+        所有动作都要二次密码并写审计。
+      </p>
+      {busy === "napcat" && (
+        <p className="muted small">正在关闭本机 QQ 进程并重起 NapCat…重启后可能需要在 NapCat WebUI 扫码。</p>
+      )}
+      {result && <p className={`msg t-${result.tone}`}>{result.text}</p>}
+      {result?.logTail && result.logTail.length > 0 && <LogLines lines={result.logTail} empty="日志里还没有内容" />}
+    </Card>
+  );
 }

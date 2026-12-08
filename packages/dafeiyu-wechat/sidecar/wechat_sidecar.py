@@ -32,7 +32,7 @@ sidecar 只回传微信库里读到的原始事实。
 """
 
 from __future__ import annotations
-
+import contextlib
 import ctypes
 from ctypes import wintypes
 import hmac
@@ -85,6 +85,58 @@ _gui: Any = None
 _gui_error = ""
 # 所有 GUI 操作必须串行：UIA 点击 / 坐标点击都不可并发
 _gui_lock = threading.RLock()
+
+# GUI 操作看护：UIA 点击/截图在「RDP 断开/切控制台」的窗口切换期可能永久卡住。
+# 1) 每次 GUI 操作最多排队 GUI_LOCK_TIMEOUT 秒，超时直接报忙，别把整条发送链钉死；
+# 2) 单个操作卡住超过 GUI_STUCK_SECONDS 就退出进程，交给看护任务重启。
+GUI_LOCK_TIMEOUT = float(os.environ.get("DAFEIYU_WECHAT_GUI_LOCK_TIMEOUT", "120"))
+GUI_STUCK_SECONDS = float(os.environ.get("DAFEIYU_WECHAT_GUI_STUCK_SECONDS", "300"))
+_gui_depth = 0
+_gui_op_started = 0.0
+_gui_op_label = ""
+
+
+class GuiBusy(RuntimeError):
+    """上一次微信 GUI 操作还没结束，本次不再排队。"""
+
+
+@contextlib.contextmanager
+def _gui_guard(label: str = "gui"):
+    global _gui_depth, _gui_op_started, _gui_op_label
+    if not _gui_lock.acquire(timeout=GUI_LOCK_TIMEOUT):
+        raise GuiBusy(
+            "微信 GUI 被上一次操作占住超过 %ss（%s）"
+            % (int(GUI_LOCK_TIMEOUT), _gui_op_label or "?")
+        )
+    try:
+        if _gui_depth == 0:
+            _gui_op_started = time.monotonic()
+            _gui_op_label = label
+        _gui_depth += 1
+        try:
+            yield
+        finally:
+            _gui_depth -= 1
+            if _gui_depth == 0:
+                _gui_op_started = 0.0
+                _gui_op_label = ""
+    finally:
+        _gui_lock.release()
+
+
+def _start_gui_watchdog() -> None:
+    def loop() -> None:
+        while True:
+            time.sleep(10)
+            started = _gui_op_started
+            if started and time.monotonic() - started > GUI_STUCK_SECONDS:
+                log(
+                    "微信 GUI 操作卡住超过 %ss（%s），退出 sidecar，交给看护重启"
+                    % (int(GUI_STUCK_SECONDS), _gui_op_label or "?")
+                )
+                os._exit(9)
+
+    threading.Thread(target=loop, name="wx-gui-watchdog", daemon=True).start()
 
 _listener: Any = None
 _listener_running = False
@@ -163,7 +215,10 @@ def get_db(block: bool = True) -> Any:
             from wechatauto import WeChatDB
 
             try:
-                _db = WeChatDB()
+                # 账号固定：自动挑「最近活跃」会随两个号来回跳，默认钉住机器人号；
+                # 需要换号时用 DAFEIYU_WECHAT_ACCOUNT=<account> 覆盖。
+                _account = (os.environ.get("DAFEIYU_WECHAT_ACCOUNT") or "").strip() or "wxid_xlefails20ou22_e8c9"
+                _db = WeChatDB(account=_account)
                 _db_error = ""
                 log("数据库就绪：wxid=%s" % getattr(_db, "wxid", "?"))
             except Exception as exc:  # noqa: BLE001 - 错误要原样回给 Node
@@ -191,6 +246,19 @@ def _process_name_of_pid(pid: int) -> str:
         return ""
     finally:
         ctypes.windll.kernel32.CloseHandle(h)
+
+
+class _WINDOWPLACEMENT(ctypes.Structure):
+    """GetWindowPlacement 的入参结构；主窗口最小化时用它取还原尺寸。"""
+
+    _fields_ = [
+        ("length", wintypes.UINT),
+        ("flags", wintypes.UINT),
+        ("showCmd", wintypes.UINT),
+        ("ptMinPosition", wintypes.POINT),
+        ("ptMaxPosition", wintypes.POINT),
+        ("rcNormalPosition", wintypes.RECT),
+    ]
 
 
 def _find_wechat_main_hwnd_any() -> int:
@@ -223,8 +291,18 @@ def _find_wechat_main_hwnd_any() -> int:
         u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if _process_name_of_pid(pid.value) != "weixin.exe":
             return True
-        rr = wintypes.RECT()
-        u.GetWindowRect(hwnd, ctypes.byref(rr))
+        # 最小化时 GetWindowRect 只返回缩略尺寸（实测主窗口被最小化后是 160×28），
+        # 会把「主窗口在、只是最小化」误判成「找不到主窗口」。最小化窗口改用
+        # GetWindowPlacement 的还原尺寸来判定，这样最小化到任务栏也不再算离线。
+        if u.IsIconic(hwnd):
+            wp = _WINDOWPLACEMENT()
+            wp.length = ctypes.sizeof(_WINDOWPLACEMENT)
+            if not u.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+                return True
+            rr = wp.rcNormalPosition
+        else:
+            rr = wintypes.RECT()
+            u.GetWindowRect(hwnd, ctypes.byref(rr))
         w = rr.right - rr.left
         h = rr.bottom - rr.top
         if w < 400 or h < 400:
@@ -302,7 +380,7 @@ def _warmup() -> None:
     except Exception as exc:  # noqa: BLE001
         log("数据库预热失败（请求时会重试）：%s" % exc)
     try:
-        with _gui_lock:
+        with _gui_guard():
             get_gui()
     except Exception as exc:  # noqa: BLE001
         log("GUI 预热失败（请求时会重试）：%s" % exc)
@@ -403,7 +481,7 @@ def _ensure_send_visible(gui: Any) -> None:
 
 def send_private(to: str, text: str, exact: bool = False, verify: bool = False) -> Dict[str, Any]:
     t0 = time.time()
-    with _gui_lock:
+    with _gui_guard():
         com_init()
         gui = get_gui()
         _ensure_send_visible(gui)
@@ -425,7 +503,7 @@ def send_private(to: str, text: str, exact: bool = False, verify: bool = False) 
 def send_group(group: str, text: str, at: Optional[List[str]] = None, verify: bool = False,
                quote: Optional[str] = None, quote_nickname: Optional[str] = None) -> Dict[str, Any]:
     t0 = time.time()
-    with _gui_lock:
+    with _gui_guard():
         com_init()
         gui = get_gui()
         _ensure_send_visible(gui)
@@ -438,28 +516,30 @@ def send_group(group: str, text: str, at: Optional[List[str]] = None, verify: bo
         def _finish(resp: Any) -> Dict[str, Any]:
             return _map_response(resp, int((time.time() - t0) * 1000))
 
-        # 引用回复（逐层降级，绝不主动引用「最近一条」以免引错人）：
-        # ① 按「姓名」引用；② 换「姓名：xx」；③ 按「作者昵称（气泡头）」引用；④ 纯文本兜底。
+        # 引用回复（逐层降级）：
+        # ① 按「姓名」OCR 引用；② 换「姓名：xx」；③ 按「作者昵称（气泡头）」OCR 引用；
+        # ④ OCR 全失败时，用 UIA 引用最近一条（微信 4.x 上唯一稳的引用方式）；
+        # ⑤ 再不行纯文本兜底，保证点评一定发得出去。
         if quote:
-            resp = gui.quote_msg(text, who=who, target_text=quote, verify=verify)
-            mapped = _finish(resp)
+            attempts = [("姓名", quote), ("姓名：xx", "姓名：" + quote)]
+            if quote_nickname:
+                attempts.append(("作者昵称", quote_nickname))
+            mapped: Dict[str, Any] = {"ok": False, "reason": "无可用引用片段"}
+            for label, frag in attempts:
+                mapped = _finish(gui.quote_msg(text, who=who, target_text=frag, verify=verify))
+                if mapped.get("ok"):
+                    break
+                log("引用%s失败（%s）" % (label, mapped.get("reason") or ""))
             if not mapped.get("ok"):
-                log("引用姓名失败（%s），换「姓名：xx」再试" % (mapped.get("reason") or ""))
-                resp2 = gui.quote_msg(text, who=who, target_text="姓名：" + quote, verify=verify)
-                mapped2 = _finish(resp2)
-                if mapped2.get("ok"):
-                    mapped = mapped2
-                elif quote_nickname:
-                    log("引用「姓名：xx」也失败（%s），改按作者昵称「%s」引用" % (mapped2.get("reason") or "", quote_nickname))
-                    resp3 = gui.quote_msg(text, who=who, target_text=quote_nickname, verify=verify)
-                    mapped3 = _finish(resp3)
-                    if mapped3.get("ok"):
-                        mapped = mapped3
-                    else:
-                        log("按昵称引用也失败（%s），降级纯文本" % (mapped3.get("reason") or ""))
-                        mapped = _finish(gui.send_msg(text, who=who, verify=verify))
-                else:
-                    log("引用「姓名：xx」也失败（%s），无昵称兜底，降级纯文本" % (mapped2.get("reason") or ""))
+                # OCR 认不出时兜底：UIA 引用最近一条（微信 4.x 上唯一稳的方式；菜单偶尔定位不稳，重试一次）。
+                log("按文字引用都失败，兜底用 UIA 引用最近一条")
+                for attempt in range(2):
+                    mapped = _finish(gui.quote_msg(text, who=who, verify=verify))
+                    if mapped.get("ok"):
+                        break
+                    log("UIA 引用最近一条第 %d 次失败（%s）" % (attempt + 1, mapped.get("reason") or ""))
+                if not mapped.get("ok"):
+                    log("UIA 引用最近一条也失败，降级纯文本")
                     mapped = _finish(gui.send_msg(text, who=who, verify=verify))
             return mapped
 
@@ -506,7 +586,7 @@ def send_image_private(to: str, path: str, exact: bool = False, verify: bool = F
     """发送本地图片（剪贴板粘贴路线，微信自动作为图片消息插入）。"""
     image = _safe_image_path(path)
     t0 = time.time()
-    with _gui_lock:
+    with _gui_guard():
         com_init()
         gui = get_gui()
         _ensure_send_visible(gui)
@@ -539,7 +619,7 @@ def prepare_window(
     win_y = WINDOW_Y if y is None else int(y)
     win_w = WINDOW_W if w is None else int(w)
     win_h = WINDOW_H if h is None else int(h)
-    with _gui_lock:
+    with _gui_guard():
         com_init()
         gui = get_gui()
         hwnd = int(getattr(gui, "main_hwnd", 0) or 0)
@@ -586,7 +666,7 @@ def release_window() -> Dict[str, Any]:
     同时清掉 `ensure_visible` 的 15 秒复用缓存：缓存以为窗口仍在前台，下次发送就不
     会重新置前，而窗口其实已被别的窗口盖住，会导致 UIA 点击落空。
     """
-    with _gui_lock:
+    with _gui_guard():
         com_init()
         try:
             gui = get_gui()
@@ -1090,6 +1170,7 @@ class SidecarHandler(BaseHTTPRequestHandler):
     # ---- 处理器 ----
 
     def _health(self) -> Dict[str, Any]:
+        global _gui_error
         with _pending_lock:
             pending_count = len(_pending)
         payload: Dict[str, Any] = {
@@ -1106,7 +1187,11 @@ class SidecarHandler(BaseHTTPRequestHandler):
         # 这条和 ok/dbReady 是两件事：客户端关掉后 sidecar 照样能读库、照样回 ok，
         # 所以 Node 侧不能只凭「探针成功」就判在线，必须看这个进程级事实。
         try:
-            payload["clientAlive"] = bool(_find_wechat_main_hwnd_any())
+            alive = bool(_find_wechat_main_hwnd_any())
+            payload["clientAlive"] = alive
+            if alive and _gui_error:
+                # 窗口已经回来了，旧的「未找到微信主窗口」不该继续挂在状态里
+                _gui_error = ""
         except Exception as exc:  # noqa: BLE001
             payload["clientError"] = str(exc)
         if _last_ingest_error:
@@ -1264,6 +1349,7 @@ def main() -> int:
     _patch_params()
     _load_pending()
     _ensure_replay_thread()
+    _start_gui_watchdog()
     threading.Thread(target=_warmup, name="wx-warmup", daemon=True).start()
 
     server = SidecarServer((HOST, PORT), SidecarHandler)

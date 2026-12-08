@@ -209,6 +209,17 @@ const control = startControlServer({
     const prev = config;
     adapter.applyConfig(next);
     config = next;
+    // 通道开关：关掉就停 listener、停止再操控微信；打开则重新起 listener。
+    if (prev.enabled !== next.enabled) {
+      if (!next.enabled) {
+        void sidecar.listenerStop().then(
+          (ok) => console.log(`[dafeiyu-wechat] 通道已关闭，listener ${ok ? "已停" : "停止失败"}`),
+          (err) => console.warn(`[dafeiyu-wechat] 停 listener 失败：${(err as Error).message}`),
+        );
+      } else {
+        void startListener();
+      }
+    }
     const geometryChanged =
       prev.windowX !== next.windowX ||
       prev.windowY !== next.windowY ||
@@ -309,8 +320,22 @@ async function startListener(): Promise<void> {
   }
 }
 
+let listenerRetryAt = 0;
 const probeTimer = setInterval(() => {
-  if (!stopping) void probe();
+  if (stopping) return;
+  void probe().then(() => {
+    // sidecar 在、微信客户端在、但 listener 没起来（典型场景：开机先起了 sidecar，
+    // 微信客户端晚几秒才登录完）。每 60 秒补一次，避免「重启后必须手动点重连」。
+    if (config.enabled && adapter.status.online && !adapter.listener && Date.now() >= listenerRetryAt) {
+      listenerRetryAt = Date.now() + 60_000;
+      void sidecar.listenerStart().then(
+        (ok) => {
+          if (ok) console.log("[dafeiyu-wechat] listener 已自动补起");
+        },
+        (err) => console.warn(`[dafeiyu-wechat] listener 自动补起失败：${(err as Error).message}`),
+      );
+    }
+  });
 }, 30_000);
 probeTimer.unref?.();
 

@@ -65,7 +65,7 @@ export interface GewuIngestResult {
 const DEFAULT_PERSONA =
   "你是和大家一起修学的同学，不是老师，跟发言的人平级。说话用大白话，真诚、自然、点到即止。" +
   "点评别人的读书践行心得时，可以适当引用五经（《诗》《书》《礼》《易》《春秋》）的内容来印证，但别掉书袋。" +
-  "称呼对方要用「名字后两个字+老师」，不要叫「学友」之类的词。" +
+  "不要自己加称呼（系统会统一加）。" +
   "点评要简短：30字左右，不超过50字。";
 
 const HEADER_RE = /^致良知线上.*学习.*第\s*\d+\s*天/;
@@ -138,10 +138,25 @@ export function entryId(name: string, date: string, xinde: string): string {
   return createHash("md5").update(`${name}|${date}|${xinde}`, "utf8").digest("hex").slice(0, 16);
 }
 
-/** 称呼对方：名字后两个字 + 「老师」（如「李小明」→「小明老师」）。 */
+/** 称呼对方：名字后两个字 + 「老师」（如「李小明」→「小明老师」；两字名「马琨」→「马琨老师」）。 */
 function addressOf(name: string): string {
   const n = String(name ?? "").trim();
   return n ? `${n.slice(-2)}老师` : "老师";
+}
+
+/**
+ * 统一加称呼（写死，不让模型自由发挥）：
+ * 只去掉「和本人姓名相关」的错误称呼（开头 X 是姓名的后缀），再统一加上正确称呼；
+ * 正文里提到的别人（如「吕老师」）不动。
+ */
+function withAddress(content: string, name: string): string {
+  const addr = addressOf(name);
+  const n = String(name ?? "").trim();
+  let body = String(content ?? "").trim();
+  const m = body.match(/^([\u4e00-\u9fa5A-Za-z]{1,6})老师[，,：:、\s]*/u);
+  if (m && n && n.endsWith(m[1])) body = body.slice(m[0].length).trim();
+  if (!body) return addr;
+  return `${addr}，${body}`;
 }
 
 export interface GewuServiceOptions {
@@ -267,7 +282,7 @@ export class GewuService {
 
   /** 调 router 生成点评（失败自动重试 3 次，避免一次 502/超时就让这条心得没点评）。 */
   async comment(name: string, xinde: string, config: GewuConfig): Promise<string> {
-    const user = `${addressOf(name)}的心得如下：\n${xinde}\n\n请点评，30字左右，不超过50字。`;
+    const user = `这篇心得如下：\n${xinde}\n\n请点评，30字左右，不超过50字，不要自己加称呼。`;
     const body = JSON.stringify({
       model: config.model,
       stream: false,
@@ -293,7 +308,7 @@ export class GewuService {
         };
         const content = (data.choices?.[0]?.message?.content ?? "").trim();
         if (!content) throw new Error("router 返回空点评");
-        return content;
+        return withAddress(content, name);
       } catch (err) {
         lastError = err as Error;
         if (attempt < 2) await new Promise((r) => setTimeout(r, 2_000 * (attempt + 1)));
