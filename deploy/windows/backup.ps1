@@ -1,12 +1,12 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
   每日备份：data / config / .env / .dsh（排除 sessions、node_modules、缓存、日志）。
-  用法：powershell -ExecutionPolicy Bypass -File deploy\windows\backup.ps1 [-Dest D:\Backups] [-Keep 14]
+  用法：powershell -ExecutionPolicy Bypass -File deploy\windows\backup.ps1 [-Dest C:\Backups] [-Keep 14]
   建议：用计划任务每天凌晨执行；有条件再把压缩包上传对象存储。
 #>
 param(
   [string]$Root = "D:\DaFeiYu",
-  [string]$Dest = "D:\Backups",
+  [string]$Dest = (Join-Path $env:SystemDrive 'Backups'),
   [int]$Keep = 14
 )
 

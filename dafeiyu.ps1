@@ -8,15 +8,18 @@
 #
 # 用法：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File dafeiyu.ps1 -Action start
-#   动作：start | stop | check | install-shortcuts | uninstall-shortcuts | panel | dsh
+#   动作：start | napcat | stop | check | install-shortcuts | uninstall-shortcuts | panel | dsh
+#   napcat 仅拉起 NapCat；-QrOnly 跳过快速登录，直接等扫码。
 param(
-  [ValidateSet('start', 'stop', 'check', 'install-shortcuts', 'uninstall-shortcuts', 'panel', 'dsh')]
+  [ValidateSet('start', 'napcat', 'wechat', 'stop', 'check', 'install-shortcuts', 'uninstall-shortcuts', 'panel', 'dsh')]
   [string]$Action = 'start',
-  [switch]$Quiet
+  [switch]$Quiet,
+  [switch]$QrOnly
 )
 
 $ErrorActionPreference = 'Stop'
 
+# 本地版路径写死 D:\DaFeiYu（服务器版是 C:\DaFeiYu）。两套部署各自独立、各自回滚。
 $Root      = 'd:\DaFeiYu'
 $Logs      = Join-Path $Root 'logs'
 $TokenFile = Join-Path $Root 'data\qq\control-token.txt'
@@ -28,9 +31,12 @@ $DshLog    = Join-Path $Logs 'dsh.out.log'
 $Pwsh      = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $Self      = Join-Path $Root 'dafeiyu.ps1'
 $BotFile   = Join-Path $Root 'data\qq\bot-account.txt'
-# 微信 sidecar 依赖本机 Python 3；默认用固定路径，找不到再退回 PATH 上的 python。
-$Py        = 'D:\Python\Python313\python.exe'
-if (-not (Test-Path $Py)) {
+# 微信 sidecar 依赖本机 Python 3；2026-12 起本机在 C:\Program Files\Python312，D: 是旧位置。
+$Py        = ''
+foreach ($cand in @('C:\Program Files\Python312\python.exe', 'D:\Python\Python313\python.exe')) {
+  if (Test-Path $cand) { $Py = $cand; break }
+}
+if (-not $Py) {
   $foundPy = Get-Command python.exe -ErrorAction SilentlyContinue
   if ($foundPy) { $Py = $foundPy.Source }
 }
@@ -141,16 +147,86 @@ function Wait-Port([int]$Port, [int]$TimeoutSeconds) {
   return $false
 }
 
+function Start-NapCatChannel {
+  if (Test-Port 6099) { return $true }
+
+  $dir = Join-Path $Root 'napcat-shell'
+  $required = @('launcher-user.bat', 'NapCatWinBootMain.exe', 'NapCatWinBootHook.dll', 'qqnt.json', 'loadNapCat.js', 'napcat.mjs')
+  $missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_) -PathType Leaf) })
+  if ($missing.Count) {
+    Write-Warning ('NapCat Shell 缺少文件：{0}。请按 docs\mvp2-qq-napcat-guide.md 恢复完整安装包。' -f ($missing -join ', '))
+    return $false
+  }
+
+  $launchers = @(Get-Process -Name 'NapCatWinBootMain' -ErrorAction SilentlyContinue | Where-Object { -not $_.HasExited })
+  if (-not $launchers.Count) {
+    $sessionId = (Get-Process -Id $PID).SessionId
+    $qq = @(Get-Process -Name 'QQ' -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId -and -not $_.HasExited })
+    if ($qq.Count) {
+      Write-Warning '当前 Windows 会话还有 QQ 在运行。请在托盘退出 QQ 后再试；启动器不会强制关闭它。'
+      return $false
+    }
+
+    $loginArg = ''
+    if (-not $QrOnly -and $QqNumber) {
+      if ($QqNumber -notmatch '\A[1-9][0-9]{4,11}\z') {
+        Write-Warning 'bot-account.txt 或 DAFEIYU_QQ_BOT 不是有效的 QQ 号，已跳过 NapCat 启动；也可用 -QrOnly 直接扫码。'
+        return $false
+      }
+      $loginArg = " -q $QqNumber"
+    }
+    New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+    if (-not $Quiet) { Write-Host '[NapCat] 正在启动 WebUI (6099)…' }
+    Start-Hidden 'napcat' $dir "echo.| launcher-user.bat$loginArg"
+  }
+
+  if (Wait-Port 6099 15) {
+    if (-not $Quiet) { Write-Host '[NapCat] WebUI 已启动；这不代表 QQ 已登录。如需扫码，请打开 http://127.0.0.1:6099。' }
+    return $true
+  }
+  Write-Warning 'NapCat WebUI 在 15 秒内未监听 6099。检查 logs\napcat.out.log、napcat.err.log 与 Windows「应用程序」事件（QQ.exe）；此时不能从面板登录。'
+  return $false
+}
+
 # 微信通道单独一个入口：sidecar(8082) → 适配器(8083)，缺哪个补哪个。
 # 适配器只在 sidecar 探活通过后才进监听，所以必须先等 8082 就绪。
+function Start-WeixinClient {
+  # 微信客户端不在跑时自动拉起（登录态在客户端里，登录后 UIA 才能用）。
+  if (Get-Process -Name 'Weixin' -ErrorAction SilentlyContinue) { return }
+  $exe = $null
+  foreach ($cand in @('C:\Tencent\Weixin\Weixin.exe', 'D:\Weixin\Weixin.exe')) {
+    if (Test-Path $cand) { $exe = $cand; break }
+  }
+  if (-not $exe) {
+    Write-Host '[微信] 没找到 Weixin.exe，跳过自动启动客户端。'
+    return
+  }
+  if (-not $Quiet) { Write-Host '[微信] 微信客户端没在跑，自动启动…' }
+  Start-Process -FilePath $exe | Out-Null
+  for ($i = 0; $i -lt 20; $i++) {
+    if (Get-Process -Name 'Weixin' -ErrorAction SilentlyContinue) { break }
+    Start-Sleep -Milliseconds 500
+  }
+  # 客户端启动到窗口可枚举/库可解密还要几秒；不追求精确，后面的探针会补。
+  Start-Sleep -Seconds 6
+}
+
 function Start-WeChatChannel {
+  # UIA 只能看同一个 Windows 会话：session 0（SYSTEM 开机任务）里起的 sidecar
+  # 永远看不到用户桌面上的微信窗口。开机任务跳过，交给登录时运行的
+  # 「DaFeiYu-WeChat」任务在交互会话里起（UIA 依赖已登录且未锁屏的桌面）。
+  if ((Get-Process -Id $PID).SessionId -eq 0) {
+    if (-not $Quiet) { Write-Host '[微信] 当前在 session 0（非交互桌面），跳过；登录后由 DaFeiYu-WeChat 任务拉起。' }
+    return
+  }
+  Start-WeixinClient
   if (-not (Test-Path $Py)) {
     Write-Host "未找到 $Py，跳过微信通道（QQ / 面板不受影响）。"
     return
   }
   if (-not (Test-Port 8082)) {
     if (-not $Quiet) { Write-Host '[微信] sidecar (8082)…' }
-    Start-Hidden 'wechat-sidecar' (Join-Path $Root 'packages\dafeiyu-wechat\sidecar') "$Py wechat_sidecar.py"
+    Start-Hidden 'wechat-sidecar' (Join-Path $Root 'packages\dafeiyu-wechat\sidecar') "`"$Py`" wechat_sidecar.py"
     if (-not (Wait-Port 8082 30)) {
       Write-Host '[微信] sidecar 30 秒内没就绪，先不起适配器；看 logs\wechat-sidecar.err.log。'
       return
@@ -160,6 +236,20 @@ function Start-WeChatChannel {
     if (-not $Quiet) { Write-Host '[微信] 适配器 (8083)…' }
     Start-Hidden 'wechat' (Join-Path $Root 'packages\dafeiyu-wechat') 'npm start'
   }
+}
+
+function Invoke-WeChatOnly {
+  New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+  # 自己写一行启动记录再放手：不靠外层 cmd 的 `>>` 重定向（子进程会继承文件句柄，把日志锁死）。
+  try {
+    $sidNow = (Get-Process -Id $PID).SessionId
+    Add-Content -Path (Join-Path $Logs 'wechat-task.log') -Encoding UTF8 `
+      -Value ("==== {0} session={1} ====" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $sidNow)
+  } catch { }
+  $wechatToken = Get-WeChatToken
+  $env:DAFEIYU_WECHAT_SIDECAR_TOKEN = $wechatToken
+  $env:DAFEIYU_WECHAT_CONTROL_TOKEN = $wechatToken
+  Start-WeChatChannel
 }
 
 function Invoke-Start {
@@ -172,8 +262,25 @@ function Invoke-Start {
   $env:DAFEIYU_WECHAT_CONTROL_TOKEN = $wechatToken
 
   if (Test-Port 8790) {
-    # 主体已在跑。以前这里直接 return，导致后加的微信两进程永远起不来；现在只补缺口。
-    if (-not $Quiet) { Write-Host '大肥鱼主体已经在运行了，检查微信通道…' }
+    # 面板已经在跑不代表聊天通道正常；只补缺失组件，不停止现有服务。
+    if (-not $Quiet) { Write-Host '大肥鱼面板已经在运行，检查 QQ / NapCat / 微信通道…' }
+    if (-not (Test-Port 8081)) {
+      Start-Hidden 'qq' (Join-Path $Root 'packages\dafeiyu-qq') 'npm start'
+      # 2026-12-07：开机时 tsx 偶发启动挂起（进程在、8081 不监听、日志只有 npm 两行）。
+      # 这里等 60 秒，没起来就杀掉重启一次；重启仍失败则告警，交给 logs\qq.out.log 的「启动：」行定位。
+      if (-not (Wait-Port 8081 60)) {
+        if (-not $Quiet) { Write-Host '[2/5] QQ 适配器 60 秒内没监听 8081，自动重启一次…' }
+        Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
+          Where-Object { $_.CommandLine -match 'dafeiyu-qq' -and $_.CommandLine -match 'src[\\/]cli\.ts' } |
+          ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+        Start-Hidden 'qq' (Join-Path $Root 'packages\dafeiyu-qq') 'npm start'
+        if (-not (Wait-Port 8081 60)) {
+          Write-Warning 'QQ 适配器重启后仍未监听 8081；看 logs\qq.out.log 的「启动：」阶段行与 qq.err.log。'
+        }
+      }
+    }
+    [void](Start-NapCatChannel)
     Start-WeChatChannel
     if (-not $Quiet) { Start-Process $PanelUrl }
     return
@@ -185,6 +292,19 @@ function Invoke-Start {
 
   if (-not $Quiet) { Write-Host '[2/5] QQ 适配器 (8080/8081)…' }
   Start-Hidden 'qq' (Join-Path $Root 'packages\dafeiyu-qq') 'npm start'
+  # 2026-12-07：开机时 tsx 偶发启动挂起（进程在、8081 不监听、日志只有 npm 两行）。
+  # 这里等 60 秒，没起来就杀掉重启一次；重启仍失败则告警，交给 logs\qq.out.log 的「启动：」行定位。
+  if (-not (Wait-Port 8081 60)) {
+    if (-not $Quiet) { Write-Host '[2/5] QQ 适配器 60 秒内没监听 8081，自动重启一次…' }
+    Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
+      Where-Object { $_.CommandLine -match 'dafeiyu-qq' -and $_.CommandLine -match 'src[\\/]cli\.ts' } |
+      ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+    Start-Hidden 'qq' (Join-Path $Root 'packages\dafeiyu-qq') 'npm start'
+    if (-not (Wait-Port 8081 60)) {
+      Write-Warning 'QQ 适配器重启后仍未监听 8081；看 logs\qq.out.log 的「启动：」阶段行与 qq.err.log。'
+    }
+  }
 
   if (-not $Quiet) { Write-Host '[3/5] DSH Web (3080)…' }
   Start-Hidden 'dsh' $Root 'npx -y @deepseek-ai/dsh@0.2.2-rc.5 web --no-open'
@@ -195,18 +315,16 @@ function Invoke-Start {
 
   Start-WeChatChannel
 
-  if (-not $Quiet) { Write-Host '[5/5] NapCat 注入 QQ (6099)…' }
-  Start-Hidden 'napcat' (Join-Path $Root 'napcat-shell') "echo.| launcher-user.bat -q $QqNumber"
+  $napcatReady = Start-NapCatChannel
 
   if (-not $Quiet) {
     Write-Host ''
-    Write-Host '已全部拉起（路由 / QQ / 微信 / DSH / 面板，约 20-40 秒陆续就绪）。正在打开控制面板…'
-    Start-Sleep -Seconds 8
+    Write-Host '已发送启动请求。正在打开控制面板；各通道状态以自检为准。'
     Start-Process $PanelUrl
   }
 
-  # 等 QQ 登录成功后，把带令牌的 DSH 地址私聊给主人一次（失败不影响启动）。
-  Invoke-NotifyDshUrl
+  # NapCat 未就绪时没有必要等待 QQ 登录。
+  if ($napcatReady) { Invoke-NotifyDshUrl }
 }
 
 function Invoke-Stop {
@@ -324,6 +442,8 @@ function Invoke-Uninstall {
 
 switch ($Action) {
   'start' { Invoke-Start }
+  'napcat' { if (-not (Start-NapCatChannel)) { exit 1 } }
+  'wechat' { Invoke-WeChatOnly }
   'stop' { Invoke-Stop }
   'check' { Invoke-Check }
   'install-shortcuts' { Invoke-Install }

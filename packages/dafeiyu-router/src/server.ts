@@ -161,6 +161,7 @@ async function handleRequest(
       priority: p.priority ?? null,
       enabled: p.enabled !== false,
       hasKey: hasKey(p, state.env),
+      terminal: p.terminal === true,
     }));
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ object: "list", providers, selection }));

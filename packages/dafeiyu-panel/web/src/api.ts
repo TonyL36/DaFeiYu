@@ -8,6 +8,11 @@
  */
 
 import type {
+  OpsFixHotupdateResponse,
+  OpsFixIntegrityResponse,
+  OpsRestartAdapterResponse,
+  OpsRestartNapcatResponse,
+  OpsStatusResponse,
   QQAnswerMissedResponse,
   QQContactsResponse,
   QQMissedResponse,
@@ -319,5 +324,40 @@ export async function gewuCheck(): Promise<GewuCheckResult> {
   return api<GewuCheckResult>("POST", "/api/gewu/check", {
     body: {},
     sudo: "查漏：回扫格物班群消息，补录漏掉的心得",
+  });
+}
+
+/* ---------- 通道运维 / 一键修复 ---------- */
+
+/** 通道自检（只读，不弹二次密码）：8 个端口、进程数、QQ 版本 / 完整性 / 待应用热更新。 */
+export async function opsStatus(): Promise<OpsStatusResponse> {
+  return api<OpsStatusResponse>("GET", "/api/ops/status");
+}
+
+/** 重启 QQ 适配器（敏感写）：杀掉旧 tsx 进程后 `npm start`，最多等 60 秒。 */
+export async function opsRestartQqAdapter(): Promise<OpsRestartAdapterResponse> {
+  return api<OpsRestartAdapterResponse>("POST", "/api/ops/restart-qq-adapter", {
+    sudo: "重启 QQ 适配器（会断开并重连 QQ，约几秒）",
+  });
+}
+
+/** 重启 NapCat（敏感写）：先关掉本机 QQ 进程，再起 launcher，最多等 90 秒。 */
+export async function opsRestartNapcat(): Promise<OpsRestartNapcatResponse> {
+  return api<OpsRestartNapcatResponse>("POST", "/api/ops/restart-napcat", {
+    sudo: "重启 NapCat（会先关掉本机 QQ 进程，重启后可能需要在 NapCat WebUI 扫码）",
+  });
+}
+
+/** 清除待应用热更新标记（敏感写）：readyVersion / readyType 清空、unzipRetryCount 归零。 */
+export async function opsFixHotupdate(): Promise<OpsFixHotupdateResponse> {
+  return api<OpsFixHotupdateResponse>("POST", "/api/ops/fix-hotupdate", {
+    sudo: "清除 QQ 待应用热更新标记（防止自动升级破坏 NapCat 兼容）",
+  });
+}
+
+/** 修复目录完整性（敏感写，需要管理员权限）：把 D:\DaFeiYu 与 napcat-shell 修回 Medium。 */
+export async function opsFixIntegrity(): Promise<OpsFixIntegrityResponse> {
+  return api<OpsFixIntegrityResponse>("POST", "/api/ops/fix-integrity", {
+    sudo: "修复 D:\\DaFeiYu 目录完整性级别（需要管理员权限，否则会失败）",
   });
 }

@@ -28,6 +28,28 @@ interface Msg {
   text: string;
 }
 
+interface BiliFilterConfig {
+  filterEnabled: boolean;
+  minPlay: number;
+  minComments: number;
+  dropMode: "both" | "either";
+  minDurationSec: number;
+  maxDurationMin: number;
+  deepMinSec: number;
+  deepMinPlay: number;
+}
+
+const DEFAULT_BILI_FILTER: BiliFilterConfig = {
+  filterEnabled: true,
+  minPlay: 1000,
+  minComments: 10,
+  dropMode: "either",
+  minDurationSec: 30,
+  maxDurationMin: 60,
+  deepMinSec: 180,
+  deepMinPlay: 1000,
+};
+
 const POLL_MS = 2_500;
 
 const STATE_TEXT: Record<LoginState, string> = {
@@ -142,6 +164,7 @@ export function BiliLoginCard() {
 export function DutyView({ onOpenLogin }: { onOpenLogin: () => void }) {
   const bili = usePoll(() => api<Upstream<BiliStatusData>>("GET", "/api/bili/status"), 15_000);
   const notebook = usePoll(() => api<BiliNotebookResponse>("GET", "/api/bili/notebook"), 30_000);
+  const filter = usePoll(() => api<Upstream<{ config: BiliFilterConfig }>>("GET", "/api/bili/filter"), 15_000);
   const qq = usePoll(() => api<Upstream<QQStateData>>("GET", "/api/qq/state"), 15_000);
   const report = usePoll(() => api<Upstream<BiliReportData>>("GET", "/api/bili/report"), 60_000);
   const watched = usePoll(() => api<Upstream<BiliWatchedData>>("GET", "/api/bili/watched", { query: { limit: 60 } }), 60_000);
@@ -167,6 +190,45 @@ export function DutyView({ onOpenLogin }: { onOpenLogin: () => void }) {
     if (kwDirty) return;
     setKwText(keywordsText);
   }, [keywordsText, kwDirty]);
+
+  // 低价值筛选：配置在宿主侧确定性执行，面板只改 config.json，下一轮搜索立即生效。
+  const serverFilter = filter.data?.data?.config ?? DEFAULT_BILI_FILTER;
+  const [filterForm, setFilterForm] = useState<BiliFilterConfig>(DEFAULT_BILI_FILTER);
+  const [filterDirty, setFilterDirty] = useState(false);
+  const [filterBusy, setFilterBusy] = useState(false);
+  const [filterMsg, setFilterMsg] = useState<Msg | null>(null);
+
+  useEffect(() => {
+    if (filterDirty) return;
+    setFilterForm(serverFilter);
+  }, [serverFilter, filterDirty]);
+
+  function patchFilter<K extends keyof BiliFilterConfig>(key: K, value: BiliFilterConfig[K]) {
+    setFilterForm((prev) => ({ ...prev, [key]: value }));
+    setFilterDirty(true);
+  }
+
+  async function saveFilter() {
+    setFilterBusy(true);
+    setFilterMsg(null);
+    try {
+      const result = await api<Upstream>("POST", "/api/bili/filter", {
+        body: filterForm,
+        sudo: "修改 B 站低价值视频筛选",
+      });
+      if (result.ok) {
+        setFilterDirty(false);
+        setFilterMsg({ tone: "ok", text: "已保存；下一轮搜索结果就按新门槛过滤。" });
+        await filter.refresh();
+      } else {
+        setFilterMsg({ tone: result.reachable ? "warn" : "danger", text: result.error ?? `上游返回 ${result.upstreamStatus ?? "-"}` });
+      }
+    } catch (err) {
+      setFilterMsg({ tone: "danger", text: errorText(err) });
+    } finally {
+      setFilterBusy(false);
+    }
+  }
 
   const [runBusy, setRunBusy] = useState(false);
   const [runMsg, setRunMsg] = useState<Msg | null>(null);
@@ -366,6 +428,120 @@ export function DutyView({ onOpenLogin }: { onOpenLogin: () => void }) {
           </div>
           {kwMsg && <p className={`msg t-${kwMsg.tone}`}>{kwMsg.text}</p>}
         </div>
+      </Card>
+
+      <Card
+        title="低价值视频筛选"
+        sub="宿主在搜索结果里直接过滤，换关键词也能继续生效；保存需二次密码"
+        actions={
+          <ConfirmButton
+            label="保存"
+            confirmLabel="确认保存"
+            variant="primary"
+            confirmVariant="primary"
+            disabled={filterBusy || !filterDirty || !filter.data?.ok}
+            onConfirm={() => void saveFilter()}
+          />
+        }
+      >
+        {!filter.data?.ok && (
+          <Notice tone="warn" title="读不到筛选配置">
+            {filter.data?.error ?? "面板读不到配置，保存也已禁用。"}
+          </Notice>
+        )}
+        <div className="field">
+          <label className="checkbox-line">
+            <input
+              type="checkbox"
+              checked={filterForm.filterEnabled}
+              onChange={(event) => patchFilter("filterEnabled", event.target.checked)}
+            />
+            <span>开启低价值筛选</span>
+          </label>
+          <span className="field-hint">关闭后搜索结果原样交给值班模型，不再丢任何候选。</span>
+        </div>
+        <div className="field">
+          <span className="field-label">丢人条件</span>
+          <select
+            className="input"
+            value={filterForm.dropMode}
+            onChange={(event) => patchFilter("dropMode", event.target.value as BiliFilterConfig["dropMode"])}
+          >
+            <option value="both">播放和评论都不足才丢（保守）</option>
+            <option value="either">播放或评论任一不足就丢（激进）</option>
+          </select>
+          <span className="field-hint">“没人看或没人评”用激进；怕误杀小圈子好片就用保守。</span>
+        </div>
+        <div className="field">
+          <span className="field-label">最低播放量 / 最低评论数</span>
+          <div className="toolbar">
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={100000}
+              value={filterForm.minPlay}
+              onChange={(event) => patchFilter("minPlay", Number(event.target.value))}
+            />
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={100000}
+              value={filterForm.minComments}
+              onChange={(event) => patchFilter("minComments", Number(event.target.value))}
+            />
+          </div>
+          <span className="field-hint">评论数填 0 = 不按评论过滤；深度稿达到下面阈值时播放门槛自动放宽。</span>
+        </div>
+        <div className="field">
+          <span className="field-label">最短时长（秒）/ 最长时长（分钟）</span>
+          <div className="toolbar">
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={3600}
+              value={filterForm.minDurationSec}
+              onChange={(event) => patchFilter("minDurationSec", Number(event.target.value))}
+            />
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={600}
+              value={filterForm.maxDurationMin}
+              onChange={(event) => patchFilter("maxDurationMin", Number(event.target.value))}
+            />
+          </div>
+        </div>
+        <div className="field">
+          <span className="field-label">深度稿放宽：时长 ≥ 秒 且播放 ≥</span>
+          <div className="toolbar">
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={3600}
+              value={filterForm.deepMinSec}
+              onChange={(event) => patchFilter("deepMinSec", Number(event.target.value))}
+            />
+            <input
+              className="input"
+              type="number"
+              min={0}
+              max={100000}
+              value={filterForm.deepMinPlay}
+              onChange={(event) => patchFilter("deepMinPlay", Number(event.target.value))}
+            />
+          </div>
+          <span className="field-hint">满足这条就不算低播放，避免把长视频里的冷门好片一刀切。</span>
+        </div>
+        <p className="muted small">
+          当前生效：播放 &lt; {filterForm.minPlay} · 评论 &lt; {filterForm.minComments} · {filterForm.dropMode === "both" ? "两项都不足才丢" : "任一不足就丢"}
+          {filterDirty ? " · 有未保存修改" : ""}
+        </p>
+        {filterMsg && <p className={`msg t-${filterMsg.tone}`}>{filterMsg.text}</p>}
       </Card>
 
       <Card

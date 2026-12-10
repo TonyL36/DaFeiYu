@@ -109,6 +109,19 @@ npm start
 - 一句话结论条按状态上色：有硬故障（面板自检失败 / 审计链断 / QQ 或微信控制口连不上）标红；有降级（B 站无响应、QQ 或微信未配置或离线、B 站未登录、今天日报还没跑）标黄；都正常标绿。
 - 四张卡：**面板**（地址、版本、已运行、审计条数、审计链是否完好）、**QQ**（连接状态、反向 WS 连接数、离线时长、自动回复、视觉、人设来源）、**微信**（连接状态、自己的昵称（wxid）、主人、监听线程、自动回复、受限回复、群白名单数、插件列表、人设来源）、**B 站值班·日报本轮**（今天跑过没有、今天选中条数、上次运行、登录态、上次原因）。
 - 有告警的条目可一键跳到「QQ 页」「微信页」「B站页」「登录页」看证据。
+### 5.1.1 总览页「通道运维」卡（不想碰命令就用这里）
+
+2026-12-07 加：把「启动/重启/自检/修复」做成按钮，日常不用再点桌面 .bat。
+
+- **状态一览**：8 个端口（router 8787 / QQ 适配器 8080 / QQ 控制口 8081 / NapCat WebUI 6099 / 面板 8790 / DSH 3080 / 微信 sidecar 8082 / 微信适配器 8083）的在线圆点、QQ 适配器是否在线、NapCat WebUI 是否起、QQ 版本、目录完整性（Medium/Low）、是否有待应用热更新；有问题的项会在上面用红/黄条列成人话。
+- **一键操作**（都要二次密码，走 sudo 票 + 审计）：
+  - **重启 QQ 适配器**：杀掉卡死的 dafeiyu-qq 进程并重新拉起，最多等 60 秒 8081 就绪，返回等待时长 + 日志尾行。适合「QQ 显示离线、8081 没监听」。
+  - **重启 NapCat**：先关本机 QQ 进程和 NapCat 引导，再用 launcher-user.bat -q <botQQ> 拉起，最多等 90 秒 6099 就绪；**可能需要在 NapCat WebUI 扫码**，按钮上有提示。
+  - **清除待应用热更新**：把 D:\Tencent\QQNT\versions\config.json 的 eadyVersion/readyType 清空（否则 QQ 会自动升级到 NapCat 不支持的版本）。
+  - **修复目录完整性**：执行 icacls ... /setintegritylevel (OI)(CI)M（根目录 + napcat-shell）；**需要管理员权限**，面板非管理员运行时失败会提示右键以管理员运行。
+  - **刷新状态**：只读，随时点。
+- **接口**（脚本/自动化可直接调，需面板登录凭据）：GET /api/ops/status、POST /api/ops/restart-qq-adapter、POST /api/ops/restart-napcat、POST /api/ops/fix-hotupdate、POST /api/ops/fix-integrity（后四个需 sudo 票）。实现见 packages/dafeiyu-panel/src/routes/ops.ts。
+- **注意**：面板重启（进程重启）会让网页登录态失效，需要重新输密码；这与「重启 QQ 适配器」不是一回事。
 
 ### 5.2 对话
 
@@ -121,6 +134,7 @@ npm start
 - 生效优先级：**群内单人 > 群 > 用户 > 全局**；页面对当前目标标出「已有覆盖」还是「当前等于上一级」。
 - 预设（温和小傲娇 / 傲娇加强 / 温柔 / 认真 / 摸鱼）把四个滑杆带到起点值，之后仍可单独拖；补充文本上限 200 字，留空表示不注入额外要求。保存 / 清除覆盖都要二次密码。
 - 逐字对话与摘要来自通道各自落盘（`data/memory/qq/`、`data/memory/wechat/`），面板只读；逐字默认保留 7–10 天，摘要长期保留。
+- **导出（2026-12-08 新增，迁移用）**：会话卡右上角选格式（JSON / Markdown）后点「导出全部」导出当前通道全部会话；选中某个会话后点「导出此会话」只导它。导出内容 = 逐字记录 + L2 长期摘要 + L1 分段摘要 + 小本本，已按面板同口径脱敏；JSON 适合迁移，Markdown 适合直接看。对应接口 `GET /api/export/all?channel=qq|wechat|both&format=json|md` 与 `GET /api/export/conversation?channel=&key=&format=`，只读、不需要二次密码。
 
 ### 5.3 人设
 
@@ -152,6 +166,7 @@ npm start
 ### 5.6 微信
 
 - **连接状态看「总览」**；重连动作在「登录」页（见 5.8）。微信通道走本机微信客户端（UIA），「在线」要求 sidecar 可达**且**微信客户端在跑（sidecar 枚举 `weixin.exe` 主窗口得出的进程级事实）；sidecar 是否可达、客户端是否在跑各自单列证据。只看到 sidecar 回 `ok` 不算在线——客户端关掉后 sidecar 照样能读库、照样回 `ok`。
+- **会话前提（2026-12-08 补）**：UIA 只能看**同一个 Windows 会话**的窗口。SYSTEM 开机任务在 session 0，看不到用户桌面上的微信，所以 `dafeiyu.ps1 -Action start` 在 session 0 会**跳过微信通道**；登录后由计划任务 `DaFeiYu-WeChat`（Administrator / Interactive）执行 `dafeiyu.ps1 -Action wechat` 在交互桌面里拉起 sidecar + 适配器。RDP 断开时用 `deploy\windows\keep-session.ps1` 保持桌面会话，否则 UIA 会再次失效。
 - **微信通道配置**：开关、主人 wxid / 别名、群白名单（≤50，留空 = 不响应任何群）、群触发词（≤10，**不能留空**）、群回复窗口（1s–600s）、群回复条数（1–20）、回看历史条数（1–50）。端口不在此页可改。保存前会显示「当前（before）」供对照，只提交改动过的字段，改完经微信控制口写 `data/wechat/config.json`；需二次密码。前端与后端用同一套上限，越界当场拒绝（不会出现「改了没生效」）。
 - 「看微信会话与记忆」按钮跳到「对话」页并自动切到微信通道。
 
@@ -159,6 +174,10 @@ npm start
 
 - 只读展示 `data/wechat/gewu/` 里的**格物班心得归档**与**先生点评**（按人过滤、按时间看最新），以及引用回复 / 自动点评两个开关。
 - 「查漏」：回扫上次截止之后的格物班群消息，补录漏掉的心得；需二次密码。
+  - **补点评只给「心得发出 10 分钟内」的**（`GEWU_FRESH_WINDOW_MS`）：更早的只补录进 archive，不点评、也不往群里发。
+  - 控制口支持一次性回扫指定起点（不推进水位）：`POST /internal/gewu/check {"since": <10 位 Unix 秒>}`。
+  - 补发某天「有点评但没发进群」的：`POST /internal/gewu/backfill {"date":"2026年12月8日","max":2}`，按群限流分批发，发过会写 `sentAt` 不再重发。
+  - ⚠️ sentAt 是 2026-12-09 之后才有的字段：更早的条目没有这个标记，backfill 会把它们当成「没发过」。只对确定没发过的日期用，别对历史日期乱补，否则群里会重复。
 - 格物班是独立逻辑：点评走「同学人设」，不走「大肥鱼」人设；页面上的开关写 `data/wechat/gewu/config.json`。
 
 ### 5.8 登录
@@ -287,6 +306,7 @@ Vite 起在 `5173`，`/api` 代理到 `8790`，并会自动去掉 `Origin`/`Refe
 powershell -NoProfile -ExecutionPolicy Bypass -File "d:\DaFeiYu\dafeiyu.ps1" -Action start    # 启动
 powershell -NoProfile -ExecutionPolicy Bypass -File "d:\DaFeiYu\dafeiyu.ps1" -Action stop     # 停止
 powershell -NoProfile -ExecutionPolicy Bypass -File "d:\DaFeiYu\dafeiyu.ps1" -Action check    # 自检
+powershell -NoProfile -ExecutionPolicy Bypass -File "d:\DaFeiYu\dafeiyu.ps1" -Action wechat   # 只拉起微信 sidecar/适配器（必须在交互桌面会话）
 powershell -NoProfile -ExecutionPolicy Bypass -File "d:\DaFeiYu\dafeiyu.ps1" -Action panel    # 只开面板
 powershell -NoProfile -ExecutionPolicy Bypass -File "d:\DaFeiYu\dafeiyu.ps1" -Action dsh      # 开 DSH（自动带当前令牌）
 ```

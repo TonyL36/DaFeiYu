@@ -20,6 +20,9 @@
  * - W：GET /api/wechat/{state, config, groups}（微信通道只读）、POST /api/wechat/config（运行时配置，需 sudo）、
  *      POST /api/wechat/send-owner（受控动作面，字段白名单+审计）、
  *      POST /api/wechat/window（按配置几何重新定位窗口，需 sudo+审计）
+ * - OPS：GET /api/ops/status（通道自检，只读）、POST /api/ops/{restart-qq-adapter,
+ *      restart-napcat,fix-hotupdate,fix-integrity,wechat-watchdog}（一键运维，固定命令 + sudo + 审计）；
+ *      GET /api/ops/wechat-watchdog 查「微信看护」任务开没开（只读）
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { PanelConfig } from "./config.js";
@@ -37,10 +40,12 @@ import { authRoutes } from "./routes/auth.js";
 import { biliWatchedRoute, biliNotebookRoute, handleBiliReport, handleBiliStatus } from "./routes/bili.js";
 import { biliLoginRoutes } from "./routes/bili-login.js";
 import { biliConfigRoute } from "./routes/bili-write.js";
+import { biliFilterRoutes } from "./routes/bili-filter.js";
 import { CONVERSATION_PATTERN, conversationRoutes } from "./routes/conversations.js";
 import { relationRoutes, relationsFileOf } from "./routes/relations.js";
 import { qqDiagnosticsRoute } from "./routes/diagnostics.js";
 import { logsListRoute, logsTailRoute } from "./routes/logs.js";
+import { opsRoutes, type OpsDepsOverrides } from "./routes/ops.js";
 import { personaRoutes } from "./routes/persona.js";
 import { handleQQState } from "./routes/qq.js";
 import { qqMessageRoutes } from "./routes/qq-messages.js";
@@ -51,6 +56,7 @@ import { sudoRoutes, TOKEN_OWNER } from "./routes/sudo.js";
 import type { Handler } from "./routes/upstream.js";
 import { handleWeChatState, wechatRoutes } from "./routes/wechat.js";
 import { gewuRoutes } from "./routes/gewu.js";
+import { exportRoutes } from "./routes/export.js";
 import { AuditLog } from "./store/audit.js";
 import { SUDO_HEADER, SudoStore } from "./store/sudo.js";
 
@@ -60,6 +66,8 @@ export interface PanelOptions {
   config: PanelConfig;
   audit: AuditLog;
   startedAt?: number;
+  /** 运维动作的系统依赖（仅测试注入；生产走 src/routes/ops.ts 的默认实现）。 */
+  opsDeps?: OpsDepsOverrides;
 }
 
 /**
@@ -81,6 +89,7 @@ export function createPanel(options: PanelOptions): {
   const startedAt = options.startedAt ?? Date.now();
   const paths = readOnlyPaths(config);
   const biliLogin = biliLoginRoutes(audit);
+  const biliFilter = biliFilterRoutes(config, audit);
   const style = styleRoutes(config, audit);
   const actions = actionRoutes(audit);
   const account = accountRoutes(audit);
@@ -92,6 +101,8 @@ export function createPanel(options: PanelOptions): {
   const qqMessages = qqMessageRoutes(paths, audit);
   const wechat = wechatRoutes(audit);
   const gewu = gewuRoutes(config.repoRoot, audit);
+  const exports = exportRoutes(paths, relationsFileOf(config));
+  const ops = opsRoutes(config, audit, options.opsDeps);
   /** 会话只在本进程内存：重启面板即需重新输密码。 */
   const sessions = new SessionStore();
   /** sudo 票同样只在内存：重启即失效。 */
@@ -134,6 +145,8 @@ export function createPanel(options: PanelOptions): {
     "POST /api/bili/login/start": biliLogin.start,
     "POST /api/bili/login/poll": biliLogin.poll,
     "POST /api/bili/config": biliConfigRoute(audit),
+    "GET /api/bili/filter": biliFilter.read,
+    "POST /api/bili/filter": biliFilter.write,
     "POST /api/bili/run": actions.biliRun,
     "GET /api/qq/state": handleQQState,
     "GET /api/qq/contacts": qqMessages.contacts,
@@ -168,6 +181,8 @@ export function createPanel(options: PanelOptions): {
     "POST /api/persona/rollback": persona.rollback,
     "GET /api/persona/history": persona.history,
     "GET /api/conversations": conversations.list,
+    "GET /api/export/conversation": exports.conversation,
+    "GET /api/export/all": exports.all,
     "GET /api/relations": relations.get,
     "POST /api/relations/save": relations.save,
     "POST /api/relations/link": relations.link,
@@ -177,6 +192,13 @@ export function createPanel(options: PanelOptions): {
     "POST /api/relations/apply": relations.apply,
     "POST /api/relations/rollback": relations.rollback,
     "GET /api/diagnostics/qq": qqDiagnosticsRoute(paths),
+    "GET /api/ops/status": ops.status,
+    "POST /api/ops/restart-qq-adapter": ops.restartQqAdapter,
+    "POST /api/ops/restart-napcat": ops.restartNapcat,
+    "POST /api/ops/fix-hotupdate": ops.fixHotupdate,
+    "POST /api/ops/fix-integrity": ops.fixIntegrity,
+    "GET /api/ops/wechat-watchdog": ops.wechatWatchdog,
+    "POST /api/ops/wechat-watchdog": ops.setWechatWatchdog,
     "GET /api/archive/list": archiveListRoute(paths),
     "GET /api/archive/tail": archiveTailRoute(paths),
     "GET /api/logs/list": logsListRoute(paths),
@@ -202,6 +224,7 @@ export function createPanel(options: PanelOptions): {
    */
   const SUDO_ROUTES = new Set<string>([
     "POST /api/bili/config",
+    "POST /api/bili/filter",
     "POST /api/bili/run",
     "POST /api/qq/send-owner",
     "POST /api/qq/send",
@@ -227,6 +250,11 @@ export function createPanel(options: PanelOptions): {
     "POST /api/relations/unlink",
     "POST /api/relations/apply",
     "POST /api/relations/rollback",
+    "POST /api/ops/restart-qq-adapter",
+    "POST /api/ops/restart-napcat",
+    "POST /api/ops/fix-hotupdate",
+    "POST /api/ops/fix-integrity",
+    "POST /api/ops/wechat-watchdog",
   ]);
 
   function requiresSudo(method: string, pathname: string): boolean {

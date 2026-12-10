@@ -92,6 +92,29 @@ export function ConversationsView({ initialChannel = "qq" }: { initialChannel?: 
   const [detail, setDetail] = useState<ConversationDetailResponse | null>(null);
   const [detailError, setDetailError] = useState("");
   const [detailBusy, setDetailBusy] = useState(false);
+  const [exportFmt, setExportFmt] = useState<"json" | "md">("json");
+
+  /** 导出走同源 GET（带会话 Cookie）；失败不跳页，弹一句就够。 */
+  const downloadExport = useCallback(async (url: string): Promise<void> => {
+    try {
+      const resp = await fetch(url, { credentials: "same-origin" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const disposition = resp.headers.get("content-disposition") ?? "";
+      const matched = /filename="([^"]+)"/i.exec(disposition);
+      const name = matched?.[1] ?? "dafeiyu-export.json";
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 10_000);
+    } catch (err) {
+      window.alert(`导出失败：${errorText(err)}`);
+    }
+  }, []);
   const relationsPoll = usePoll(() => api<RelationsResponse>("GET", "/api/relations"), 20_000);
 
   const loadDetail = useCallback(
@@ -199,6 +222,23 @@ export function ConversationsView({ initialChannel = "qq" }: { initialChannel?: 
                 </button>
               );
             })}
+            <select
+              className="input"
+              value={exportFmt}
+              onChange={(event) => setExportFmt(event.target.value === "md" ? "md" : "json")}
+              aria-label="导出格式"
+              title="导出格式"
+            >
+              <option value="json">JSON</option>
+              <option value="md">Markdown</option>
+            </select>
+            <Btn
+              className="btn-sm"
+              onClick={() => void downloadExport(`/api/export/all?channel=${channel}&format=${exportFmt}`)}
+              disabled={!entries.length}
+            >
+              导出全部
+            </Btn>
             <Btn className="btn-sm" onClick={() => void list.refresh()} disabled={list.loading}>
               {list.loading ? "读取中…" : "刷新"}
             </Btn>
@@ -249,6 +289,16 @@ export function ConversationsView({ initialChannel = "qq" }: { initialChannel?: 
                   <span className="muted small">
                     {labelOf(detail.scope, detail.displayName)} · 共 {detail.messages.length} 条逐字
                   </span>
+                  <Btn
+                    className="btn-sm"
+                    onClick={() =>
+                      void downloadExport(
+                        `/api/export/conversation?channel=${channel}&key=${encodeURIComponent(detail.key)}&format=${exportFmt}`,
+                      )
+                    }
+                  >
+                    导出此会话
+                  </Btn>
                 </div>
 
                 {isPrivate ? (

@@ -50,6 +50,7 @@ const registry: Registry = {
       tier: "L2",
       category: "complex",
       priority: 10,
+      terminal: true,
     },
   },
 };
@@ -114,14 +115,67 @@ describe("candidatesForCategory", () => {
 });
 
 describe("fallbackChain", () => {
-  it("returns same-category providers first, then same-tier, deduplicated", () => {
+  it("L1 chat 失败后先升到 L2（通用模型优先），官方兜底垫底", () => {
     const decision = route({ text: "在吗" }, registry, { env: { FREE_API_KEY: "k", QWEN_API_KEY: "k" } });
     const chain = fallbackChain(decision, registry, { FREE_API_KEY: "k", QWEN_API_KEY: "k" });
-    const names = chain.map((p) => p.name);
-    // same category (chat) first, then same tier L1, then L2
-    expect(names[0]).toBe("free-chat");
-    expect(names).toContain("free-vision");
-    expect(names).toContain("qwen-complex");
+    expect(chain.map((p) => p.name)).toEqual([
+      "free-chat",
+      "qwen-complex",
+      "qwen-coding",
+      "qwen-fallback",
+    ]);
+  });
+
+  it("L2 失败后不降回 L1（复杂任务不交给免费小模型）", () => {
+    const decision = route({ text: "啊".repeat(201) }, registry, { env: { FREE_API_KEY: "k", QWEN_API_KEY: "k" } });
+    const chain = fallbackChain(decision, registry, { FREE_API_KEY: "k", QWEN_API_KEY: "k" });
+    expect(chain.map((p) => p.name)).toEqual(["qwen-complex", "qwen-coding", "qwen-fallback"]);
+    expect(chain.some((p) => p.tier === "L1")).toBe(false);
+  });
+
+  it("终端兜底永远排在最后，即使它的 priority 更小", () => {
+    const early: Registry = {
+      ...registry,
+      providers: {
+        ...registry.providers,
+        "qwen-fallback": { ...registry.providers["qwen-fallback"], name: "qwen-fallback", priority: 0 },
+      },
+    };
+    const decision = route({ text: "写代码" }, early, { env: { FREE_API_KEY: "k", QWEN_API_KEY: "k" } });
+    const chain = fallbackChain(decision, early, { FREE_API_KEY: "k", QWEN_API_KEY: "k" });
+    expect(chain[chain.length - 1].name).toBe("qwen-fallback");
+  });
+
+  it("终端兜底不会被选成首选（同类别里还有正常供应商时）", () => {
+    const early: Registry = {
+      ...registry,
+      providers: {
+        ...registry.providers,
+        "qwen-fallback": { ...registry.providers["qwen-fallback"], name: "qwen-fallback", priority: 0 },
+      },
+    };
+    const d = route({ text: "啊".repeat(201) }, early, { env: { QWEN_API_KEY: "k" } });
+    expect(d.provider.name).toBe("qwen-complex");
+  });
+
+  it("文本请求不会把视觉模型排进链里", () => {
+    const decision = route({ text: "在吗" }, registry, { env: { FREE_API_KEY: "k", QWEN_API_KEY: "k" } });
+    const chain = fallbackChain(decision, registry, { FREE_API_KEY: "k", QWEN_API_KEY: "k" });
+    expect(chain.map((p) => p.name)).not.toContain("free-vision");
+  });
+
+  it("图片请求只会落到视觉模型上", () => {
+    const decision = route({ text: "看图", hasImage: true }, registry, {
+      env: { FREE_API_KEY: "k", QWEN_API_KEY: "k" },
+    });
+    const chain = fallbackChain(decision, registry, { FREE_API_KEY: "k", QWEN_API_KEY: "k" });
+    expect(chain.map((p) => p.name)).toEqual(["free-vision"]);
+  });
+
+  it("没有 key 的供应商不进链", () => {
+    const decision = route({ text: "在吗" }, registry, { env: { FREE_API_KEY: "k", QWEN_API_KEY: "k" } });
+    const chain = fallbackChain(decision, registry, { FREE_API_KEY: "k" });
+    expect(chain.map((p) => p.name)).toEqual(["free-chat"]);
   });
 });
 

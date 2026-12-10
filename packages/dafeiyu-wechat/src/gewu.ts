@@ -20,6 +20,8 @@ export interface GewuEntry {
   misplaced?: boolean;
   comment: string;
   commentedAt?: string | null;
+  /** 点评真正发进群的时间；空 = 只在 archive 里有、群里没发过（查漏补发用）。 */
+  sentAt?: string | null;
 }
 
 export interface GewuArchive {
@@ -52,7 +54,15 @@ export interface GewuIngestInput {
   session: string;
   senderName?: string;
   text: string;
+  /**
+   * 是否给这条心得生成点评；默认 true。
+   * 查漏回扫时：心得发出超过 10 分钟的只补录归档、不点评（用户 2026-12-09 定的规矩）。
+   */
+  comment?: boolean;
 }
+
+/** 查漏回扫里「还算新鲜、可以点评」的窗口：心得发出后 10 分钟。 */
+export const GEWU_FRESH_WINDOW_MS = 10 * 60 * 1000;
 
 export interface GewuIngestResult {
   handled: boolean;
@@ -60,12 +70,16 @@ export interface GewuIngestResult {
   reply?: string;
   quote?: string;
   quoteNickname?: string;
+  /** 归档条目 id（发送成功后回写 sentAt 用）。 */
+  entryId?: string;
+  /** 该条目是否已经真正发进过群。 */
+  sent?: boolean;
 }
 
 const DEFAULT_PERSONA =
   "你是和大家一起修学的同学，不是老师，跟发言的人平级。说话用大白话，真诚、自然、点到即止。" +
   "点评别人的读书践行心得时，可以适当引用五经（《诗》《书》《礼》《易》《春秋》）的内容来印证，但别掉书袋。" +
-  "称呼对方要用「名字后两个字+老师」，不要叫「学友」之类的词。" +
+  "不要自己加称呼（系统会统一加）。" +
   "点评要简短：30字左右，不超过50字。";
 
 const HEADER_RE = /^致良知线上.*学习.*第\s*\d+\s*天/;
@@ -138,10 +152,25 @@ export function entryId(name: string, date: string, xinde: string): string {
   return createHash("md5").update(`${name}|${date}|${xinde}`, "utf8").digest("hex").slice(0, 16);
 }
 
-/** 称呼对方：名字后两个字 + 「老师」（如「李小明」→「小明老师」）。 */
+/** 称呼对方：名字后两个字 + 「老师」（如「李小明」→「小明老师」；两字名「马琨」→「马琨老师」）。 */
 function addressOf(name: string): string {
   const n = String(name ?? "").trim();
   return n ? `${n.slice(-2)}老师` : "老师";
+}
+
+/**
+ * 统一加称呼（写死，不让模型自由发挥）：
+ * 只去掉「和本人姓名相关」的错误称呼（开头 X 是姓名的后缀），再统一加上正确称呼；
+ * 正文里提到的别人（如「吕老师」）不动。
+ */
+function withAddress(content: string, name: string): string {
+  const addr = addressOf(name);
+  const n = String(name ?? "").trim();
+  let body = String(content ?? "").trim();
+  const m = body.match(/^([\u4e00-\u9fa5A-Za-z]{1,6})老师[，,：:、\s]*/u);
+  if (m && n && n.endsWith(m[1])) body = body.slice(m[0].length).trim();
+  if (!body) return addr;
+  return `${addr}，${body}`;
 }
 
 export interface GewuServiceOptions {
@@ -267,7 +296,7 @@ export class GewuService {
 
   /** 调 router 生成点评（失败自动重试 3 次，避免一次 502/超时就让这条心得没点评）。 */
   async comment(name: string, xinde: string, config: GewuConfig): Promise<string> {
-    const user = `${addressOf(name)}的心得如下：\n${xinde}\n\n请点评，30字左右，不超过50字。`;
+    const user = `这篇心得如下：\n${xinde}\n\n请点评，30字左右，不超过50字，不要自己加称呼。`;
     const body = JSON.stringify({
       model: config.model,
       stream: false,
@@ -293,7 +322,7 @@ export class GewuService {
         };
         const content = (data.choices?.[0]?.message?.content ?? "").trim();
         if (!content) throw new Error("router 返回空点评");
-        return content;
+        return withAddress(content, name);
       } catch (err) {
         lastError = err as Error;
         if (attempt < 2) await new Promise((r) => setTimeout(r, 2_000 * (attempt + 1)));
@@ -364,11 +393,12 @@ export class GewuService {
         misplaced: det.misplaced,
         comment: "",
         commentedAt: null,
+        sentAt: null,
       };
       archive.entries.push(entry);
     }
 
-    if (config.commentEnabled && !(entry.comment ?? "").trim()) {
+    if (config.commentEnabled && input.comment !== false && !(entry.comment ?? "").trim()) {
       try {
         entry.comment = await this.comment(det.name, det.xinde, config);
         entry.commentedAt = new Date().toISOString();
@@ -386,18 +416,37 @@ export class GewuService {
       return {
         handled: true,
         action: isNew ? "gewu-replied" : "gewu-duplicate-replied",
+        entryId: id,
+        sent: Boolean(entry.sentAt),
         reply: entry.comment,
         // 引用片段先用「姓名」；OCR 认不出时退「姓名：xx」，再不中按「作者昵称（气泡头）」。
         quote: det.name,
         quoteNickname: input.senderName,
       };
     }
-    return { handled: true, action: isNew ? "gewu-archived" : "gewu-duplicate" };
+    return { handled: true, action: isNew ? "gewu-archived" : "gewu-duplicate", entryId: id, sent: Boolean(entry.sentAt) };
   }
 
   /** 是否格物班群（@/引用打分只对这个群生效）。 */
   isGewuGroup(groupId: string): boolean {
     return this.loadConfig().groupId === groupId;
+  }
+
+  /** 标记某条点评已经真正发进群。 */
+  markSent(entryId: string | undefined): void {
+    if (!entryId) return;
+    const archive = this.loadArchive();
+    const entry = archive.entries.find((e) => e.id === entryId);
+    if (!entry) return;
+    entry.sentAt = new Date().toISOString();
+    this.saveArchive(archive);
+  }
+
+  /** 某天「有点评但还没发进群」的条目（查漏补发用）。 */
+  unsent(date: string): GewuEntry[] {
+    return this.loadArchive().entries.filter(
+      (e) => e.date === date && (e.comment ?? "").trim().length > 0 && !e.sentAt,
+    );
   }
 
   /** 当前配置的格物班群号（查漏回扫用）。 */
