@@ -61,3 +61,7 @@ deploy/windows/bin/
 
 # 本地私密备份（脱敏前的原件、真实 IP/主机名等）
 .private/
+
+# 构建中间缓存 / 临时备份文件（*.bak-<时间戳>）
+.vite/
+*.bak-*
