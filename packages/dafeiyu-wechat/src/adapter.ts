@@ -20,6 +20,7 @@ import type { HistoryStore } from "./history";
 import type { MemoryStore } from "./memory";
 import type { ContactBook } from "./contacts";
 import type { GroupPluginRegistry } from "./plugins";
+import { GEWU_FRESH_WINDOW_MS } from "./gewu";
 import type { GewuService } from "./gewu";
 import { toPlainText, splitForWeChat } from "./format";
 import {
@@ -420,10 +421,12 @@ export class WeChatAdapter implements Channel {
   }
 
   /**
-   * 查漏：只回扫「上次查漏之后」的新消息（幂等，已归档的自动跳过），
-   * 把漏掉的「读书践行心得」补录 + 补点评。首次调用只记录当前时间、不回扫。
+   * 查漏：回扫「上次查漏之后」的新消息（幂等，已归档的自动跳过），
+   * 把漏掉的「读书践行心得」补录进 archive。
+   * 补点评只给「心得发出 10 分钟内」的；更早的只补录，不点评、不往群里发。
+   * 带 `since` 时按指定起点回扫（一次性补历史），且不推进水位。
    */
-  async checkGewu(): Promise<{
+  async checkGewu(options: { since?: number } = {}): Promise<{
     ok: boolean;
     scanned: number;
     archived: number;
@@ -435,7 +438,8 @@ export class WeChatAdapter implements Channel {
     const groupId = this.gewu.groupId();
     const state = this.gewu.loadState();
     const nowSec = Math.floor(Date.now() / 1000);
-    if (state.lastCheckAt === 0) {
+    const pinned = Number.isFinite(options.since) && (options.since ?? 0) > 0;
+    if (!pinned && state.lastCheckAt === 0) {
       // 首次：只把「现在」记为水位，不回扫（用户要求本次不必再扫）。
       this.gewu.saveState({ lastCheckAt: nowSec });
       return {
@@ -446,7 +450,7 @@ export class WeChatAdapter implements Channel {
         lastCheckAt: nowSec,
       };
     }
-    const since = state.lastCheckAt;
+    const since = pinned ? Math.floor(options.since as number) : state.lastCheckAt;
     const before = this.gewu.loadArchive().entries.length;
     const rows = await this.sidecar.messages(groupId, 500, 0);
     if (rows.length === 0) {
@@ -454,20 +458,30 @@ export class WeChatAdapter implements Channel {
     }
     // 只处理 createTime 晚于上次查漏截止的消息
     const fresh = rows.filter((r) => r.createTime > since);
+    // 补点评只给「心得发出 10 分钟内」的：更早的只补录归档，不点评、也不往群里发。
+    // （用户 2026-12-09 的规矩：查漏补的点评不发送，超出十分钟的只记录。）
+    const now = Date.now();
     let scanned = 0;
     const details: string[] = [];
     for (const row of fresh) {
       const text = stripSenderPrefix(row.content).trim();
       if (!text) continue;
       scanned++;
+      const ageMs = now - row.createTime * 1000;
+      const allowComment = ageMs >= 0 && ageMs <= GEWU_FRESH_WINDOW_MS;
       try {
-        const r = await this.gewu.ingest({ session: groupId, senderName: row.senderName ?? "", text });
+        const r = await this.gewu.ingest({
+          session: groupId,
+          senderName: row.senderName ?? "",
+          text,
+          comment: allowComment,
+        });
+        const who = row.senderName || row.senderWxid || "?";
         if (r.handled && (r.action === "gewu-archived" || r.action === "gewu-replied")) {
-          details.push(`补录：${row.senderName || row.senderWxid || "?"}`);
+          details.push(allowComment ? `补录并点评：${who}` : `只补录（超 10 分钟不点评）：${who}`);
         }
-        // 查漏也要把点评真正发进群：以前只归档/生成点评，群里一条都看不到。
-        // 只要「有点评且还没发过」就补发（新条目和旧条目都算）。
-        if (r.handled && r.reply && !r.sent) {
+        // 补发也只限 10 分钟内的；历史心得留在本地，不往群里发。
+        if (allowComment && r.handled && r.reply && !r.sent) {
           if (!this.checkGroupRateLimit(groupId)) {
             details.push("已触发群限流，剩余补回复留到下次查漏");
             break;
@@ -476,7 +490,7 @@ export class WeChatAdapter implements Channel {
           if (sent.ok) {
             this.gewu.markSent(r.entryId);
             this.recordGroupReply(groupId);
-            details.push(`补回复：${row.senderName || row.senderWxid || "?"}`);
+            details.push(`补回复：${who}`);
           } else {
             details.push(`补录成功但回复失败：${sent.reason ?? "未知原因"}`);
           }
@@ -488,11 +502,21 @@ export class WeChatAdapter implements Channel {
     }
     const after = this.gewu.loadArchive().entries.length;
     const archived = Math.max(0, after - before);
-    this.gewu.saveState({ lastCheckAt: nowSec });
+    // 指定起点的「补历史」不推进水位：下次正式查漏还从原水位走。
+    if (!pinned) this.gewu.saveState({ lastCheckAt: nowSec });
     if (archived === 0) {
-      details.push(`回扫了上次截止之后的 ${scanned} 条消息，没有发现漏掉的心得。`);
+      details.push(`回扫了 ${scanned} 条消息，没有发现漏掉的心得。`);
     }
-    return { ok: true, scanned, archived, details, lastCheckAt: nowSec };
+    if (pinned) {
+      details.push("本次按指定起点回扫，查漏水位没动；补点评只给 10 分钟内的心得，更早的只补录。");
+    }
+    return {
+      ok: true,
+      scanned,
+      archived,
+      details,
+      lastCheckAt: pinned ? state.lastCheckAt : nowSec,
+    };
   }
 
   /**

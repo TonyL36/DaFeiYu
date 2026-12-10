@@ -54,7 +54,15 @@ export interface GewuIngestInput {
   session: string;
   senderName?: string;
   text: string;
+  /**
+   * 是否给这条心得生成点评；默认 true。
+   * 查漏回扫时：心得发出超过 10 分钟的只补录归档、不点评（用户 2026-12-09 定的规矩）。
+   */
+  comment?: boolean;
 }
+
+/** 查漏回扫里「还算新鲜、可以点评」的窗口：心得发出后 10 分钟。 */
+export const GEWU_FRESH_WINDOW_MS = 10 * 60 * 1000;
 
 export interface GewuIngestResult {
   handled: boolean;
@@ -390,7 +398,7 @@ export class GewuService {
       archive.entries.push(entry);
     }
 
-    if (config.commentEnabled && !(entry.comment ?? "").trim()) {
+    if (config.commentEnabled && input.comment !== false && !(entry.comment ?? "").trim()) {
       try {
         entry.comment = await this.comment(det.name, det.xinde, config);
         entry.commentedAt = new Date().toISOString();

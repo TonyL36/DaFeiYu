@@ -1,5 +1,5 @@
 /** 总览：一句话回答「现在一切正常吗？」——面板 / QQ / 微信 / B站 四在线指示 + 审计链 + 日报本轮结果 + 通道运维。 */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   api,
   errorText,
@@ -19,6 +19,7 @@ import type {
   QQStateData,
   Upstream,
   WeChatStateData,
+  WechatWatchdogData,
 } from "../types";
 
 export function OverviewView({
@@ -46,6 +47,31 @@ export function OverviewView({
   const wechatConfigured = wechatUpstream?.configured !== false;
   const biliUpstream = bili.data;
   const biliData = biliUpstream?.data;
+
+  // 微信看护（可选计划任务）：默认关；打开后每 N 分钟检查一次 sidecar。
+  const watchdog = usePoll(() => api<WechatWatchdogData>("GET", "/api/ops/wechat-watchdog"), 30_000);
+  const [wdBusy, setWdBusy] = useState(false);
+  const [wdError, setWdError] = useState("");
+  const [wdInterval, setWdInterval] = useState(5);
+  useEffect(() => {
+    if (watchdog.data?.intervalMinutes) setWdInterval(watchdog.data.intervalMinutes);
+  }, [watchdog.data?.intervalMinutes]);
+
+  async function toggleWatchdog(enabled: boolean): Promise<void> {
+    setWdBusy(true);
+    setWdError("");
+    try {
+      await api<WechatWatchdogData>("POST", "/api/ops/wechat-watchdog", {
+        body: { enabled, intervalMinutes: wdInterval },
+        sudo: enabled ? "打开微信看护任务" : "关闭微信看护任务",
+      });
+      await watchdog.refresh();
+    } catch (error) {
+      setWdError(errorText(error));
+    } finally {
+      setWdBusy(false);
+    }
+  }
 
   // 一句话结论：任一「硬故障」是 danger，任一「降级」是 warn，否则 ok。
   const problems: string[] = [];
@@ -228,6 +254,67 @@ export function OverviewView({
               <Stat label="人设来源" value={wechatData.personaSource || "-"} />
             </div>
           )}
+        </Card>
+
+        <Card
+          title="微信看护（可选）"
+          sub="默认关闭；打开后每 N 分钟检查一次 sidecar，重启会把微信窗口拉到前台"
+          actions={
+            <Btn className="btn-sm" onClick={() => void watchdog.refresh()} disabled={watchdog.loading}>
+              刷新
+            </Btn>
+          }
+        >
+          {!watchdog.data && <p className="muted">读取中…</p>}
+          {watchdog.data && (
+            <>
+              <div className="stat-row">
+                <Stat
+                  label="任务"
+                  value={watchdog.data.installed ? watchdog.data.state ?? "已安装" : "未安装"}
+                  tone={watchdog.data.installed ? "warn" : "ok"}
+                />
+                <Stat
+                  label="间隔"
+                  value={watchdog.data.intervalMinutes ? `${watchdog.data.intervalMinutes} 分钟` : "-"}
+                />
+                <Stat label="下次" value={watchdog.data.nextRun ?? "-"} />
+                <Stat label="上次" value={watchdog.data.lastRun ?? "-"} />
+                <Stat label="暂停标记" value={watchdog.data.paused ? "有（不再检查）" : "无"} />
+              </div>
+              <div className="field field-inline">
+                <label className="field-inline">
+                  <input
+                    type="checkbox"
+                    checked={watchdog.data.installed}
+                    disabled={wdBusy || !watchdog.data.ok}
+                    onChange={(event) => void toggleWatchdog(event.target.checked)}
+                  />
+                  <span>启用看护任务</span>
+                </label>
+                <span className="field-label">间隔（分钟）</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={wdInterval}
+                  disabled={wdBusy}
+                  onChange={(event) =>
+                    setWdInterval(Math.max(1, Math.min(1440, Number(event.target.value) || 5)))
+                  }
+                />
+              </div>
+            </>
+          )}
+          {wdError && <p className="muted">{wdError}</p>}
+          {watchdog.data && !watchdog.data.ok && watchdog.data.error && (
+            <p className="muted">读不到任务状态：{watchdog.data.error}</p>
+          )}
+          <p className="muted small">
+            没装时不会打扰你。即使开了，也要连续 2 次不健康才重启，且 15 分钟内不重复；微信没在跑会直接跳过。
+            想临时暂停：在 data\wechat\ 下建一个空文件 watchdog-paused。
+          </p>
         </Card>
 
         <Card

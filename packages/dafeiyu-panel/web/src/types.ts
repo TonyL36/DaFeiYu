@@ -743,6 +743,22 @@ export interface OpsPortView {
 export type OpsIntegrityView = "Medium" | "Low" | "Unknown";
 
 /** GET /api/ops/status：只读自检，聚合 8 个端口 + 进程数 + QQ 版本 / 完整性 / 热更新。 */
+/** 微信看护任务（可选计划任务）：面板开关读它。 */
+export interface WechatWatchdogData {
+  ok: boolean;
+  task: string;
+  installed: boolean;
+  state?: string;
+  lastRun?: string;
+  lastResult?: number;
+  nextRun?: string;
+  intervalMinutes?: number | null;
+  paused: boolean;
+  scriptPresent: boolean;
+  error?: string;
+  enabled?: boolean;
+  output?: string;
+}
 export interface OpsStatusResponse {
   ok: boolean;
   at: string;

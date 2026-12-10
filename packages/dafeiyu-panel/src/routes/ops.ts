@@ -6,7 +6,7 @@
  *   POST /api/ops/restart-qq-adapter  重启 QQ 适配器（node/tsx），轮询 8081 最多 60 秒
  *   POST /api/ops/restart-napcat      关掉本机 QQ 进程后重启 NapCat，轮询 6099 最多 90 秒
  *   POST /api/ops/fix-hotupdate       清空 QQ 热更新待应用标记（readyVersion / readyType / unzipRetryCount）
- *   POST /api/ops/fix-integrity       把 C:\DaFeiYu 与 napcat-shell 的完整性级别修回 Medium
+ *   POST /api/ops/fix-integrity       把 D:\DaFeiYu 与 napcat-shell 的完整性级别修回 Medium
  *
  * 硬约束：
  *   - 只有固定命令，不接受任何用户输入拼接（NapCat 的 QQ 号只允许纯数字）；
@@ -22,6 +22,7 @@ import { join } from "node:path";
 import type { PanelConfig } from "../config.js";
 import { HttpError } from "../errors.js";
 import { sendJson } from "../http.js";
+import { readJsonObject } from "../middleware/limits.js";
 import { redactLine } from "../redact.js";
 import type { AuditLog } from "../store/audit.js";
 import { readTail } from "../tail.js";
@@ -62,6 +63,46 @@ export const OPS_PORT_SPEC: { name: string; port: number }[] = [
   { name: "wechat-adapter", port: 8083 },
 ];
 
+/** 微信看护任务（可选）：面板上的开关直接装/卸这个计划任务。 */
+export const WECHAT_WATCHDOG_TASK = "DaFeiYu-WeChat-Watchdog";
+export const WECHAT_WATCHDOG_DEFAULT_MINUTES = 5;
+/** 允许的间隔范围（分钟）：太密会反复抢焦点，本来就是打断来源。 */
+export const WECHAT_WATCHDOG_MIN_MINUTES = 1;
+export const WECHAT_WATCHDOG_MAX_MINUTES = 24 * 60;
+
+/**
+ * 查询任务状态的固定 PowerShell 片段（不接受任何用户输入）。
+ * 输出一行 JSON：{ installed, state, lastRun, lastResult, nextRun, interval }。
+ */
+const WATCHDOG_QUERY_SCRIPT = [
+  "$ErrorActionPreference='SilentlyContinue'",
+  `$n='${WECHAT_WATCHDOG_TASK}'`,
+  "$t=Get-ScheduledTask -TaskName $n",
+  "if(-not $t){ '{\"installed\":false}'; exit 0 }",
+  "$i=Get-ScheduledTaskInfo -TaskName $n",
+  "$iv=''",
+  "if($t.Triggers.Count -gt 0 -and $t.Triggers[0].Repetition){ $iv=[string]$t.Triggers[0].Repetition.Interval }",
+  "$last=''",
+  "if($i -and $i.LastRunTime){ $last=$i.LastRunTime.ToString('yyyy-MM-dd HH:mm:ss') }",
+  "$next=''",
+  "if($i -and $i.NextRunTime){ $next=$i.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss') }",
+  "$res=-1",
+  "if($i){ $res=$i.LastTaskResult }",
+  "[pscustomobject]@{installed=$true; state=[string]$t.State; lastRun=$last; lastResult=$res; nextRun=$next; interval=$iv} | ConvertTo-Json -Compress",
+].join("; ");
+
+/** 把计划任务的 ISO8601 重复间隔（PT5M / PT1H / P1D）换算成分钟；认不出返回 null。 */
+export function parseRepetitionMinutes(interval: unknown): number | null {
+  if (typeof interval !== "string") return null;
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/i.exec(interval.trim());
+  if (!m) return null;
+  const days = Number(m[1] ?? 0);
+  const hours = Number(m[2] ?? 0);
+  const minutes = Number(m[3] ?? 0);
+  const total = days * 24 * 60 + hours * 60 + minutes;
+  return total > 0 ? total : null;
+}
+
 export type IntegrityLevel = "Medium" | "Low" | "Unknown";
 
 export interface PortStatus {
@@ -84,7 +125,7 @@ export interface ExecResult {
 }
 
 export interface OpsPaths {
-  /** 仓库根：默认 C:\DaFeiYu。 */
+  /** 仓库根：默认 D:\DaFeiYu。 */
   repoRoot: string;
   /** `packages/dafeiyu-qq`（适配器 cwd）。 */
   qqAdapterDir: string;
@@ -100,6 +141,10 @@ export interface OpsPaths {
   qqExe: string;
   /** QQ 安装目录里的热更新待应用配置。 */
   hotUpdateFile: string;
+  /** 微信看护脚本（`deploy/windows/wechat-watchdog.ps1`）与它的状态文件。 */
+  wechatWatchdogScript: string;
+  wechatWatchdogPauseFile: string;
+  wechatWatchdogLog: string;
 }
 
 /**
@@ -142,6 +187,9 @@ export interface OpsRoutes {
   restartNapcat: Handler;
   fixHotupdate: Handler;
   fixIntegrity: Handler;
+  /** 微信看护开关：GET 查状态，POST 装/卸（POST 由 server.ts 挂 sudo + 审计）。 */
+  wechatWatchdog: Handler;
+  setWechatWatchdog: Handler;
 }
 
 /* ---------- 默认路径与系统实现 ---------- */
@@ -173,6 +221,9 @@ export function opsPaths(config: PanelConfig): OpsPaths {
     botAccountFile: join(dataQqDir, "bot-account.txt"),
     qqExe: join(installDir, "QQ.exe"),
     hotUpdateFile: join(installDir, "versions", "config.json"),
+    wechatWatchdogScript: join(repoRoot, "deploy", "windows", "wechat-watchdog.ps1"),
+    wechatWatchdogPauseFile: join(repoRoot, "data", "wechat", "watchdog-paused"),
+    wechatWatchdogLog: join(repoRoot, "logs", "wechat-watchdog.log"),
   };
 }
 
@@ -733,5 +784,120 @@ export function opsRoutes(
     sendJson(res, 200, { ok, results, ...(error ? { error } : {}) });
   };
 
-  return { status, restartQqAdapter, restartNapcat, fixHotupdate, fixIntegrity };
+  /**
+   * 微信看护任务状态：只查计划任务，不装不卸。
+   * 面板进程权限不够 / powershell 不可用时返回 ok:false + 原因，不伪造。
+   */
+  async function watchdogStatus(): Promise<{
+    ok: boolean;
+    task: string;
+    installed: boolean;
+    state?: string;
+    lastRun?: string;
+    lastResult?: number;
+    nextRun?: string;
+    intervalMinutes?: number | null;
+    paused: boolean;
+    scriptPresent: boolean;
+    error?: string;
+  }> {
+    const paused = existsSync(deps.paths.wechatWatchdogPauseFile);
+    const scriptPresent = existsSync(deps.paths.wechatWatchdogScript);
+    const base = { task: WECHAT_WATCHDOG_TASK, paused, scriptPresent };
+    try {
+      const run = await deps.execFileText(
+        "powershell",
+        ["-NoProfile", "-NonInteractive", "-Command", WATCHDOG_QUERY_SCRIPT],
+        20_000,
+      );
+      const text = (run.stdout ?? "").trim();
+      const parsed = (text ? JSON.parse(text) : {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        installed: parsed.installed === true,
+        intervalMinutes: parseRepetitionMinutes(parsed.interval),
+        ...base,
+        ...(typeof parsed.state === "string" ? { state: parsed.state } : {}),
+        ...(typeof parsed.lastRun === "string" && parsed.lastRun ? { lastRun: parsed.lastRun } : {}),
+        ...(typeof parsed.lastResult === "number" ? { lastResult: parsed.lastResult } : {}),
+        ...(typeof parsed.nextRun === "string" && parsed.nextRun ? { nextRun: parsed.nextRun } : {}),
+      };
+    } catch (error) {
+      return { ok: false, installed: false, intervalMinutes: null, error: messageOf(error), ...base };
+    }
+  }
+
+  const wechatWatchdog: Handler = async (_req, res) => {
+    sendJson(res, 200, await watchdogStatus());
+  };
+
+  /** 装 / 卸看护任务：参数只决定开关与间隔，命令固定，不拼接用户输入。 */
+  const setWechatWatchdog: Handler = async (req, res) => {
+    const body = await readJsonObject(req, 4 * 1024);
+    const unknown = Object.keys(body).filter((key) => key !== "enabled" && key !== "intervalMinutes");
+    if (unknown.length) {
+      throw new HttpError(400, `只接受 enabled / intervalMinutes，不认识的字段：${unknown.join(" / ")}`);
+    }
+    if (typeof body.enabled !== "boolean") throw new HttpError(400, "enabled 必须是 true / false");
+
+    let interval = WECHAT_WATCHDOG_DEFAULT_MINUTES;
+    if (body.intervalMinutes !== undefined) {
+      const n = body.intervalMinutes;
+      if (typeof n !== "number" || !Number.isFinite(n) || !Number.isInteger(n)) {
+        throw new HttpError(400, "intervalMinutes 必须是整数分钟");
+      }
+      if (n < WECHAT_WATCHDOG_MIN_MINUTES || n > WECHAT_WATCHDOG_MAX_MINUTES) {
+        throw new HttpError(400, `intervalMinutes 必须在 ${WECHAT_WATCHDOG_MIN_MINUTES}–${WECHAT_WATCHDOG_MAX_MINUTES} 之间`);
+      }
+      interval = n;
+    }
+
+    const script = deps.paths.wechatWatchdogScript;
+    if (!existsSync(script)) throw new HttpError(500, `找不到看护脚本：${script}`);
+
+    const args = [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      script,
+      body.enabled ? "-Install" : "-Uninstall",
+    ];
+    if (body.enabled) args.push("-IntervalMinutes", String(interval));
+
+    const run = await deps.execFileText("powershell", args, 60_000);
+    const output = [run.stdout, run.stderr]
+      .filter((part) => part && part.trim())
+      .join("\n")
+      .trim()
+      .slice(0, 2_000);
+    const ok = run.exitCode === 0;
+    await record(
+      audit,
+      "ops.wechat-watchdog",
+      WECHAT_WATCHDOG_TASK,
+      ok ? (body.enabled ? "enabled" : "disabled") : `failed:${run.exitCode}`,
+    );
+    if (!ok) {
+      sendJson(res, 500, {
+        ok: false,
+        error: "看护任务操作失败（注册计划任务要管理员权限：用管理员身份运行面板/启动器）",
+        output,
+      });
+      return;
+    }
+    const statusAfter = await watchdogStatus();
+    sendJson(res, 200, { ...statusAfter, ok: true, enabled: body.enabled, output });
+  };
+
+  return {
+    status,
+    restartQqAdapter,
+    restartNapcat,
+    fixHotupdate,
+    fixIntegrity,
+    wechatWatchdog,
+    setWechatWatchdog,
+  };
 }

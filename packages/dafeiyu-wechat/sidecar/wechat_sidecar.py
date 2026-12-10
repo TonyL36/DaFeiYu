@@ -1507,20 +1507,24 @@ class SidecarHandler(BaseHTTPRequestHandler):
             payload["clientError"] = str(exc)
         if _last_ingest_error:
             payload["lastIngestError"] = _last_ingest_error
-        if _listener is not None:
-            try:
-                wm = _listener.watermark
-                payload["listenerWatermarkCount"] = len(wm)
-                payload["listenerWatermarkGroup"] = wm.get("45465567350@chatroom", 0)
-                payload["listenerWatermarkPrivate"] = wm.get("wxid_ixm06vhtdt0a22", 0)
-            except Exception as exc:  # noqa: BLE001
-                payload["listenerWatermarkError"] = str(exc)
         if _db is not None:
             try:
                 payload["self"] = self_info(_db)
                 payload["dbReady"] = True
             except Exception as exc:  # noqa: BLE001
                 payload["dbError"] = str(exc)
+        if _listener is not None:
+            try:
+                wm = _listener.watermark
+                payload["listenerWatermarkCount"] = len(wm)
+                # 群 ID / 主人 wxid 从本地配置读，不写死在源码里（公开仓库不能含真实账号）。
+                # 格物班群用 gewu/config.json 的 groupId；主人私聊用 self 的 wxid。
+                gewu = _gewu_group_id()
+                payload["listenerWatermarkGroup"] = wm.get(gewu, 0) if gewu else 0
+                self_wxid = str((payload.get("self") or {}).get("wxid") or "")
+                payload["listenerWatermarkPrivate"] = wm.get(self_wxid, 0) if self_wxid else 0
+            except Exception as exc:  # noqa: BLE001
+                payload["listenerWatermarkError"] = str(exc)
         elif _db_error:
             payload["dbError"] = _db_error
         if _gui_error:
