@@ -21,7 +21,8 @@
  *      POST /api/wechat/send-owner（受控动作面，字段白名单+审计）、
  *      POST /api/wechat/window（按配置几何重新定位窗口，需 sudo+审计）
  * - OPS：GET /api/ops/status（通道自检，只读）、POST /api/ops/{restart-qq-adapter,
- *      restart-napcat,fix-hotupdate,fix-integrity}（一键运维，固定命令 + sudo + 审计）
+ *      restart-napcat,fix-hotupdate,fix-integrity,wechat-watchdog}（一键运维，固定命令 + sudo + 审计）；
+ *      GET /api/ops/wechat-watchdog 查「微信看护」任务开没开（只读）
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { PanelConfig } from "./config.js";
@@ -39,6 +40,7 @@ import { authRoutes } from "./routes/auth.js";
 import { biliWatchedRoute, biliNotebookRoute, handleBiliReport, handleBiliStatus } from "./routes/bili.js";
 import { biliLoginRoutes } from "./routes/bili-login.js";
 import { biliConfigRoute } from "./routes/bili-write.js";
+import { biliFilterRoutes } from "./routes/bili-filter.js";
 import { CONVERSATION_PATTERN, conversationRoutes } from "./routes/conversations.js";
 import { relationRoutes, relationsFileOf } from "./routes/relations.js";
 import { qqDiagnosticsRoute } from "./routes/diagnostics.js";
@@ -87,6 +89,7 @@ export function createPanel(options: PanelOptions): {
   const startedAt = options.startedAt ?? Date.now();
   const paths = readOnlyPaths(config);
   const biliLogin = biliLoginRoutes(audit);
+  const biliFilter = biliFilterRoutes(config, audit);
   const style = styleRoutes(config, audit);
   const actions = actionRoutes(audit);
   const account = accountRoutes(audit);
@@ -142,6 +145,8 @@ export function createPanel(options: PanelOptions): {
     "POST /api/bili/login/start": biliLogin.start,
     "POST /api/bili/login/poll": biliLogin.poll,
     "POST /api/bili/config": biliConfigRoute(audit),
+    "GET /api/bili/filter": biliFilter.read,
+    "POST /api/bili/filter": biliFilter.write,
     "POST /api/bili/run": actions.biliRun,
     "GET /api/qq/state": handleQQState,
     "GET /api/qq/contacts": qqMessages.contacts,
@@ -192,6 +197,8 @@ export function createPanel(options: PanelOptions): {
     "POST /api/ops/restart-napcat": ops.restartNapcat,
     "POST /api/ops/fix-hotupdate": ops.fixHotupdate,
     "POST /api/ops/fix-integrity": ops.fixIntegrity,
+    "GET /api/ops/wechat-watchdog": ops.wechatWatchdog,
+    "POST /api/ops/wechat-watchdog": ops.setWechatWatchdog,
     "GET /api/archive/list": archiveListRoute(paths),
     "GET /api/archive/tail": archiveTailRoute(paths),
     "GET /api/logs/list": logsListRoute(paths),
@@ -217,6 +224,7 @@ export function createPanel(options: PanelOptions): {
    */
   const SUDO_ROUTES = new Set<string>([
     "POST /api/bili/config",
+    "POST /api/bili/filter",
     "POST /api/bili/run",
     "POST /api/qq/send-owner",
     "POST /api/qq/send",
@@ -246,6 +254,7 @@ export function createPanel(options: PanelOptions): {
     "POST /api/ops/restart-napcat",
     "POST /api/ops/fix-hotupdate",
     "POST /api/ops/fix-integrity",
+    "POST /api/ops/wechat-watchdog",
   ]);
 
   function requiresSudo(method: string, pathname: string): boolean {

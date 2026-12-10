@@ -8,7 +8,9 @@ import type { PanelConfig } from "../src/config.js";
 import { HttpError } from "../src/errors.js";
 import {
   PORT_POLL_INTERVAL_MS,
+  WECHAT_WATCHDOG_TASK,
   opsRoutes,
+  parseRepetitionMinutes,
   type ExecResult,
   type OpsDepsOverrides,
 } from "../src/routes/ops.js";
@@ -646,6 +648,7 @@ describe("通道运维路由接入面板：读只读、写要 sudo", () => {
         "/api/ops/restart-napcat",
         "/api/ops/fix-hotupdate",
         "/api/ops/fix-integrity",
+        "/api/ops/wechat-watchdog",
       ]) {
         const res = await request(port, "POST", path, undefined, auth);
         expect(res.status).toBe(403);
@@ -654,5 +657,154 @@ describe("通道运维路由接入面板：读只读、写要 sudo", () => {
     } finally {
       await new Promise<void>((resolve) => panel.server.close(() => resolve()));
     }
+  });
+});
+
+/* ---------- 微信看护开关（可选计划任务） ---------- */
+
+describe("微信看护开关：/api/ops/wechat-watchdog", () => {
+  const scriptDir = () => join(dir, "deploy", "windows");
+  const scriptPath = () => join(scriptDir(), "wechat-watchdog.ps1");
+
+  async function ensureScript(): Promise<void> {
+    await mkdir(scriptDir(), { recursive: true });
+    await writeFile(scriptPath(), "# test stub\n", "utf8");
+  }
+
+  function routeWith(exec?: OpsDepsOverrides["execFileText"]) {
+    return opsRoutes(config, audit, {
+      execFileText: exec ?? (async () => ({ exitCode: 0, stdout: '{"installed":false}', stderr: "", timedOut: false })),
+    });
+  }
+
+  it("GET：没装时 installed=false、paused=false、task 名固定", async () => {
+    const { port, close } = await serve(routeWith().wechatWatchdog);
+    try {
+      const res = await request(port, "GET", "/api/ops/wechat-watchdog");
+      expect(res.status).toBe(200);
+      const body = JSON.parse(res.body) as { installed: boolean; paused: boolean; task: string };
+      expect(body.installed).toBe(false);
+      expect(body.paused).toBe(false);
+      expect(body.task).toBe(WECHAT_WATCHDOG_TASK);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET：已装时解析 state / intervalMinutes / nextRun", async () => {
+    const stdout = JSON.stringify({
+      installed: true,
+      state: "Ready",
+      lastRun: "2026-12-10 16:00:00",
+      lastResult: 0,
+      nextRun: "2026-12-10 16:05:00",
+      interval: "PT5M",
+    });
+    const routes = routeWith(async () => ({ exitCode: 0, stdout, stderr: "", timedOut: false }));
+    const { port, close } = await serve(routes.wechatWatchdog);
+    try {
+      const body = JSON.parse((await request(port, "GET", "/api/ops/wechat-watchdog")).body) as {
+        installed: boolean;
+        intervalMinutes: number | null;
+        nextRun: string;
+      };
+      expect(body.installed).toBe(true);
+      expect(body.intervalMinutes).toBe(5);
+      expect(body.nextRun).toBe("2026-12-10 16:05:00");
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET：暂停标记存在时 paused=true", async () => {
+    await mkdir(join(dir, "data", "wechat"), { recursive: true });
+    await writeFile(join(dir, "data", "wechat", "watchdog-paused"), "", "utf8");
+    const { port, close } = await serve(routeWith().wechatWatchdog);
+    try {
+      const body = JSON.parse((await request(port, "GET", "/api/ops/wechat-watchdog")).body) as { paused: boolean };
+      expect(body.paused).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST 打开：传 -Install 与 -IntervalMinutes，并落审计", async () => {
+    await ensureScript();
+    const calls: string[][] = [];
+    const routes = routeWith(async (_file, args) => {
+      calls.push(args);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({ installed: true, state: "Ready", interval: "PT7M" }),
+        stderr: "",
+        timedOut: false,
+      };
+    });
+    const { port, close } = await serve(routes.setWechatWatchdog);
+    try {
+      const res = await request(port, "POST", "/api/ops/wechat-watchdog", { enabled: true, intervalMinutes: 7 });
+      expect(res.status).toBe(200);
+      expect(calls[0]).toContain("-Install");
+      expect(calls[0]).toEqual(expect.arrayContaining(["-IntervalMinutes", "7"]));
+      const list = await records();
+      expect(list.some((row) => row.action === "ops.wechat-watchdog" && row.result === "enabled")).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST 关闭：传 -Uninstall", async () => {
+    await ensureScript();
+    const calls: string[][] = [];
+    const routes = routeWith(async (_file, args) => {
+      calls.push(args);
+      return { exitCode: 0, stdout: '{"installed":false}', stderr: "", timedOut: false };
+    });
+    const { port, close } = await serve(routes.setWechatWatchdog);
+    try {
+      const res = await request(port, "POST", "/api/ops/wechat-watchdog", { enabled: false });
+      expect(res.status).toBe(200);
+      expect(calls[0]).toContain("-Uninstall");
+      const list = await records();
+      expect(list.some((row) => row.action === "ops.wechat-watchdog" && row.result === "disabled")).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST：间隔越界 / 非布尔都 400", async () => {
+    await ensureScript();
+    const routes = routeWith(async () => okExec());
+    for (const body of [{ enabled: true, intervalMinutes: 0 }, { enabled: true, intervalMinutes: 1441 }, { enabled: "yes" }]) {
+      const { port, close } = await serve(routes.setWechatWatchdog);
+      try {
+        const res = await request(port, "POST", "/api/ops/wechat-watchdog", body);
+        expect(res.status).toBe(400);
+      } finally {
+        await close();
+      }
+    }
+  });
+
+  it("POST：脚本不存在 → 500", async () => {
+    const routes = routeWith(async () => okExec());
+    const { port, close } = await serve(routes.setWechatWatchdog);
+    try {
+      const res = await request(port, "POST", "/api/ops/wechat-watchdog", { enabled: true });
+      expect(res.status).toBe(500);
+      expect(JSON.parse(res.body).error).toContain("找不到看护脚本");
+    } finally {
+      await close();
+    }
+  });
+
+  it("parseRepetitionMinutes：PT5M / PT1H / P1D / 非法", () => {
+    expect(parseRepetitionMinutes("PT5M")).toBe(5);
+    expect(parseRepetitionMinutes("PT1H")).toBe(60);
+    expect(parseRepetitionMinutes("P1D")).toBe(1440);
+    expect(parseRepetitionMinutes("PT30M")).toBe(30);
+    expect(parseRepetitionMinutes("")).toBeNull();
+    expect(parseRepetitionMinutes("nope")).toBeNull();
+    expect(parseRepetitionMinutes(undefined)).toBeNull();
   });
 });
