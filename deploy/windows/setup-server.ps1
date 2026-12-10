@@ -24,15 +24,44 @@ param(
     # 回滚到指定备份目录名（如 .rollback-v2026.12.08-1）；不指定则列出可用回滚点
     [string]$Rollback = '',
     # 安装前不备份旧版本（默认会备份，用于回滚）
-    [switch]$NoBackup
+    [switch]$NoBackup,
+    [switch]$UpgradeExisting,
+    [string]$DesktopPath = '',
+    # 可选：装「微信看护」任务（每 N 分钟检查一次，不健康就重启微信通道）。
+    # 默认不装：重启会把微信窗口拉到前台，打断正在用电脑的人。
+    [switch]$WithWeChatWatchdog,
+    [int]$WatchdogMinutes = 5
 )
 
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 function Say($m) { Write-Host "[setup] $m" -ForegroundColor Cyan }
 function Ok($m)  { Write-Host "[ ok  ] $m" -ForegroundColor Green }
 function Warn($m){ Write-Host "[warn ] $m" -ForegroundColor Yellow }
+function Assert-ExitCode([string]$Step) {
+    if ($LASTEXITCODE -ne 0) { throw "$Step 失败（退出码 $LASTEXITCODE），请检查上面的错误后重试。" }
+}
+function Start-Installer([string]$FilePath, [string[]]$Arguments, [string]$Name) {
+    $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -Wait -PassThru
+    if ($process.ExitCode -eq 1638 -and $Name -eq 'VC++ 运行库') { Ok '已存在其他版本的 VC++ 运行库'; return }
+    if ($process.ExitCode -notin @(0, 3010)) { throw "$Name 安装失败（退出码 $($process.ExitCode)）。" }
+    if ($process.ExitCode -eq 3010) { Warn "$Name 要求重启电脑；如果后续验证失败，请重启后重试。" }
+}
+
+# 在提权前保存当前用户桌面；提升到不同管理员账户时不能写错桌面。
+if (-not $DesktopPath) { $DesktopPath = [Environment]::GetFolderPath('Desktop') }
+if (-not $Root -and -not $Rollback) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dialog.Description = '请选择大肥鱼的安装目录（建议选择一个新的空文件夹）'
+    $dialog.ShowNewFolderButton = $true
+    if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+        Write-Host '已取消安装。'
+        exit 1
+    }
+    $Root = $dialog.SelectedPath
+}
 
 # ---------------------------------------------------------------- 0. 管理员
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -40,10 +69,18 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 if (-not $isAdmin) {
     Warn '需要管理员权限，正在重新以管理员启动…'
     $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
-    if ($PayloadDir) { $args += @('-PayloadDir', "`"$PayloadDir`"") }
+    if ($PayloadDir) { $args += @('-PayloadDir', "`"$([System.IO.Path]::GetFullPath($PayloadDir))`"") }
+    if ($Root) { $args += @('-Root', "`"$Root`"") }
+    if ($DesktopPath) { $args += @('-DesktopPath', "`"$DesktopPath`"") }
     if ($ArchivePassword) { $args += @('-ArchivePassword', "`"$ArchivePassword`"") }
-    Start-Process powershell.exe -Verb RunAs -ArgumentList $args
-    exit
+    if ($Rollback) { $args += @('-Rollback', "`"$Rollback`"") }
+    if ($NoBackup) { $args += '-NoBackup' }
+    if ($UpgradeExisting) { $args += '-UpgradeExisting' }
+    if ($WithWeChatWatchdog) { $args += @('-WithWeChatWatchdog', '-WatchdogMinutes', "$WatchdogMinutes") }
+    if ($SkipInstallers) { $args += '-SkipInstallers' }
+    if ($NoStart) { $args += '-NoStart' }
+    $elevated = Start-Process powershell.exe -Verb RunAs -ArgumentList $args -Wait -PassThru
+    exit $elevated.ExitCode
 }
 
 $PayloadDir = [System.IO.Path]::GetFullPath($PayloadDir)
@@ -67,9 +104,15 @@ if (-not $Root) {
         if (Test-Path 'D:\') { $Root = 'D:\DaFeiYu' } else { $Root = 'C:\DaFeiYu' }
     }
 }
+$Root = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+if ($Root -eq [System.IO.Path]::GetPathRoot($Root).TrimEnd('\')) { throw '不能将安装目录设为磁盘根目录。' }
+if ($Root.Contains("'")) { throw '安装路径不能包含单引号，请选择其他目录。' }
 Say "目标目录: $Root"
 $parent = Split-Path $Root -Parent
-if (-not (Test-Path $parent)) { throw "父目录不存在：$parent（先确认盘符）" }
+if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw "父目录不存在：$parent" }
+if (-not $Rollback -and -not (Test-Path -LiteralPath (Join-Path $PayloadDir 'core.7z') -PathType Leaf)) {
+    throw '安装包缺少 core.7z，未对目标目录进行更改。'
+}
 
 # ---------------------------------------------------------------- 0.6 回滚
 # 备份规则：安装前把整个旧目录改名成 .rollback-<版本>（同盘 rename，秒级且完整）。
@@ -105,11 +148,14 @@ if (Test-Path $relForBackup) {
     try { $backupName = '.rollback-' + ((Get-Content $relForBackup -Raw -Encoding UTF8 | ConvertFrom-Json).version) }
     catch { }
 }
-if (-not $NoBackup -and (Test-Path $Root)) {
-    $old = Get-ChildItem $Root -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+if (Test-Path -LiteralPath $Root) {
+    $old = Get-ChildItem -LiteralPath $Root -Force | Select-Object -First 1
     if ($old) {
+        if (-not $UpgradeExisting -or $NoBackup -or -not (Test-Path -LiteralPath (Join-Path $Root 'dafeiyu.ps1') -PathType Leaf)) {
+            throw '目标目录非空。为保护已有文件，请选择空目录；升级已有大肥鱼需显式指定 -UpgradeExisting，并先备份个人数据。'
+        }
         $bak = Join-Path $parent $backupName
-        if (Test-Path $bak) { Remove-Item $bak -Recurse -Force }
+        if (Test-Path -LiteralPath $bak) { throw "备份目录已存在，拒绝覆盖：$bak" }
         Say "备份旧版本 -> $bak"
         foreach ($tn in @('DaFeiYu','DaFeiYu-DSH','DaFeiYu-WeChat','DaFeiYu-WeChat-Watchdog')) {
             schtasks /end /tn $tn 2>&1 | Out-Null
@@ -144,27 +190,57 @@ $launcher = Join-Path $Root 'dafeiyu.ps1'
 if (-not (Test-Path $launcher)) { throw "解压后仍找不到 dafeiyu.ps1，检查 payload" }
 Ok '代码与数据已就位'
 
+# 未选择个人资料时，生成最小默认人设，供面板与通道共同读取。
+$personaFile = Join-Path $Root 'config\persona\dafeiyu.persona.md'
+if (-not (Test-Path -LiteralPath $personaFile)) {
+    New-Item -ItemType Directory -Path (Split-Path $personaFile) -Force | Out-Null
+    $defaultPersona = "# 大肥鱼`r`n`r`n## 角色`r`n`r`n你是大肥鱼，回答自然、准确，遇到不确定的事情如实说明。`r`n`r`n## 边界（硬约束）`r`n`r`n保护隐私，不擅自发布消息，不虚构已经完成的操作。`r`n"
+    [IO.File]::WriteAllText($personaFile, $defaultPersona, (New-Object Text.UTF8Encoding($false)))
+}
+
 # ---------------------------------------------------------------- 3. 路径改写
 # 包内可能仍写着 d:\DaFeiYu / d:/DaFeiYu；统一改成实际根目录
 # （含 JSON 的 d:\\DaFeiYu 与 YAML 的 d:/DaFeiYu 两种写法）。
-Say '改写包内的 D:\DaFeiYu 引用…'
+Say '改写包内的项目路径引用…'
 $rootEscaped = $Root.Replace('\', '\\')
 $rootSlash = $Root.Replace('\', '/')
+$sourceRoots = @('D:\DaFeiYu')
+$sourceRelease = Join-Path (Split-Path $PayloadDir -Parent) 'RELEASE.json'
+if (Test-Path -LiteralPath $sourceRelease) {
+    $sourceInfo = Get-Content -LiteralPath $sourceRelease -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($sourceInfo.sourceRoot) { $sourceRoots += [string]$sourceInfo.sourceRoot }
+}
+$sourceRoots = @($sourceRoots | Select-Object -Unique)
+$pathPatterns = @()
+foreach ($sourceRoot in $sourceRoots) {
+    $raw = $sourceRoot.TrimEnd('\')
+    if (-not $raw) { continue }
+    $pathPatterns += [regex]::Escape($raw.Replace('\', '\\'))
+    $pathPatterns += [regex]::Escape($raw)
+    $pathPatterns += [regex]::Escape($raw.Replace('\', '/'))
+}
+$pathPattern = (($pathPatterns | Select-Object -Unique) | Sort-Object Length -Descending) -join '|'
 $changed = 0
 $exts = @('.ps1', '.psm1', '.json', '.yml', '.yaml', '.ts', '.js', '.md', '.cmd', '.bat', '.tsx')
 Get-ChildItem $Root -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object {
         $exts -contains $_.Extension.ToLower() -and
         $_.FullName -notmatch '\\node_modules\\|\\\.git\\|\\logs\\' -and
+        $_.FullName -notmatch '\\\.dsh\\sessions\\|\\\.dsh\\storages\\session_projcache\\|\\data\\archive\\|\\data\\memory\\' -and
         $_.Length -lt 4MB
     } |
     ForEach-Object {
+        $originalBytes = [System.IO.File]::ReadAllBytes($_.FullName)
+        $hadBom = ($originalBytes.Length -ge 3 -and $originalBytes[0] -eq 0xEF -and $originalBytes[1] -eq 0xBB -and $originalBytes[2] -eq 0xBF)
         $t = [System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8)
-        $n = [regex]::Replace($t, '(?i)d:\\\\dafeiyu', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $rootEscaped })
-        $n = [regex]::Replace($n, '(?i)d:\\dafeiyu', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $Root })
-        $n = [regex]::Replace($n, '(?i)d:/dafeiyu', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) $rootSlash })
+        $n = [regex]::Replace($t, $pathPattern, [System.Text.RegularExpressions.MatchEvaluator]{
+            param($m)
+            if ($m.Value.Contains('\\')) { return $rootEscaped }
+            if ($m.Value.Contains('/')) { return $rootSlash }
+            return $Root
+        }, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
         if ($n -ne $t) {
-            [System.IO.File]::WriteAllText($_.FullName, $n, (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($_.FullName, $n, (New-Object System.Text.UTF8Encoding($hadBom)))
             $script:changed++
         }
     }
@@ -202,70 +278,105 @@ if (-not $SkipInstallers) {
 
     if (-not (Test-Path 'C:\Program Files\nodejs\node.exe')) {
         $msi = Join-Path $inst 'node.msi'
-        if (Test-Path $msi) { Say '安装 Node.js…'; Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait }
-        else { Warn '缺少 node.msi' }
-    } else { Ok 'Node.js 已存在' }
+        if (-not (Test-Path $msi)) { throw '缺少 node.msi，无法安装 Node.js。' }
+        Say '安装 Node.js…'
+        Start-Installer 'msiexec.exe' @('/i', "`"$msi`"", '/qn', '/norestart') 'Node.js'
+    } else { Ok 'Node.js 已存在，稍后检查版本' }
 
     if (-not (Test-Path 'C:\Program Files\Python312\python.exe')) {
         $py = Join-Path $inst 'python.exe'
-        if (Test-Path $py) {
-            Say '安装 Python 3.12…'
-            Start-Process $py -ArgumentList '/quiet', 'InstallAllUsers=1', 'PrependPath=1', 'Include_pip=1' -Wait
-        } else { Warn '缺少 python.exe 安装器' }
-    } else { Ok 'Python 已存在' }
+        if (-not (Test-Path $py)) { throw '缺少 Python 安装器，无法安装 Python 3.12。' }
+        Say '安装 Python 3.12…'
+        Start-Installer $py @('/quiet', 'InstallAllUsers=1', 'PrependPath=1', 'Include_pip=1', 'TargetDir="C:\Program Files\Python312"') 'Python'
+    } else { Ok 'Python 已存在，稍后检查版本' }
 
     $vc = Join-Path $inst 'vc_redist.x64.exe'
-    if (Test-Path $vc) { Say '安装 VC++ 运行库…'; Start-Process $vc -ArgumentList '/install', '/quiet', '/norestart' -Wait }
+    if (-not (Test-Path $vc)) { throw '缺少 VC++ 运行库安装器。' }
+    Say '安装 VC++ 运行库…'
+    Start-Installer $vc @('/install', '/quiet', '/norestart') 'VC++ 运行库'
 }
 
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 $nodeExe = 'C:\Program Files\nodejs\node.exe'
 $npmCmd  = 'C:\Program Files\nodejs\npm.cmd'
 $pyExe   = 'C:\Program Files\Python312\python.exe'
-if (-not (Test-Path $nodeExe)) { throw 'Node.js 未就绪，无法继续' }
+if (-not (Test-Path $nodeExe) -or -not (Test-Path $npmCmd)) { throw 'Node.js/npm 未就绪，无法继续。' }
+if (-not (Test-Path $pyExe)) { throw 'Python 3.12 未就绪，无法继续。' }
+$nodeVersion = & $nodeExe --version
+Assert-ExitCode 'Node.js 检测'
+if ($nodeVersion -notmatch '^v22\.') { throw "需要 Node.js 22，检测到 $nodeVersion；请使用兼容版本后重试。" }
+& $pyExe -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else 1)'
+Assert-ExitCode 'Python 3.12 检测'
+& $pyExe -m pip --version
+Assert-ExitCode 'Python pip 检测'
 
 # ---------------------------------------------------------------- 6. npm
+# 仅对本次安装设置镜像，不修改用户的全局 npm 配置。
 $env:npm_config_registry = 'https://registry.npmmirror.com'
-& $npmCmd config set registry https://registry.npmmirror.com --location=global 2>&1 | Out-Null
+$env:npm_config_production = 'false'
 foreach ($p in @('dafeiyu-router', 'dafeiyu-qq', 'dafeiyu-wechat', 'dafeiyu-panel', 'dafeiyu-panel\web')) {
     $dir = Join-Path $Root "packages\$p"
-    if (-not (Test-Path (Join-Path $dir 'package.json'))) { continue }
-    if (Test-Path (Join-Path $dir 'node_modules')) { Ok "$p 依赖已存在"; continue }
-    Say "npm install $p"
-    Push-Location $dir
-    & $npmCmd install --no-audit --no-fund --loglevel=error 2>&1 | Select-Object -Last 2
-    Pop-Location
+    if (-not (Test-Path (Join-Path $dir 'package.json'))) { throw "安装包缺少组件：$p" }
+    Say "检查并安装 $p 依赖"
+    & $npmCmd install --prefix $dir --include=dev --no-audit --no-fund --loglevel=error
+    Assert-ExitCode "npm $p"
+}
+$napcatDir = Join-Path $Root 'napcat-shell'
+if (-not (Test-Path (Join-Path $napcatDir 'package.json'))) { throw '安装包缺少 napcat-shell，QQ 通道无法使用。' }
+& $npmCmd install --prefix $napcatDir --include=dev --no-audit --no-fund --loglevel=error
+Assert-ExitCode 'npm napcat-shell'
+Say '构建控制面板前端'
+& $npmCmd --prefix (Join-Path $Root 'packages\dafeiyu-panel\web') run build
+Assert-ExitCode '面板前端构建'
+
+# profile 的原始依赖来自上游；再覆盖构建时保存的本地插件，保留本项目修复。
+$profile = Join-Path $Root '.dsh\profiles\web'
+$pluginArchive = Join-Path $PayloadDir 'bili-plugin.7z'
+if (-not (Test-Path (Join-Path $profile 'package.json'))) {
+    throw '安装包缺少 DSH Web profile，请重新构建完整安装包。'
+}
+Say '安装 DSH Web profile 依赖'
+& $npmCmd install --prefix $profile --include=dev --no-audit --no-fund --loglevel=error
+Assert-ExitCode 'DSH Web profile 依赖安装'
+$pluginDir = Join-Path $profile 'node_modules\dsh-bili-scroll'
+if (-not (Test-Path (Join-Path $pluginDir 'package.json'))) { throw 'DSH B 站插件未安装。' }
+if (Test-Path -LiteralPath $pluginArchive -PathType Leaf) {
+    & $sevenZip x $pluginArchive "-o$pluginDir" -y "-p$ArchivePassword" | Out-Null
+    Assert-ExitCode '恢复本项目 B 站插件快照'
+} else {
+    Warn '旧版安装包没有本地插件快照，只能使用上游插件；本项目的插件修改不会自动恢复。'
 }
 
-# napcat-shell 也有自己的依赖（ws / express）。缺了它 NapCat 注入会“成功但静默退出”，
-# 表现为 hook DLL 已加载、6099 却不监听、napcat-shell\logs 为空。
-$napcatDir = Join-Path $Root 'napcat-shell'
-if ((Test-Path (Join-Path $napcatDir 'package.json')) -and -not (Test-Path (Join-Path $napcatDir 'node_modules'))) {
-    Say 'npm install napcat-shell'
-    Push-Location $napcatDir
-    & $npmCmd install --no-audit --no-fund --loglevel=error 2>&1 | Select-Object -Last 2
-    Pop-Location
-} elseif (Test-Path (Join-Path $napcatDir 'node_modules')) { Ok 'napcat-shell 依赖已存在' }
-
 # ---------------------------------------------------------------- 7. Python 依赖
-if (Test-Path $pyExe) {
-    $env:PYTHONUTF8 = '1'
-    Say 'pip install 微信 sidecar 依赖'
-    & $pyExe -m pip install --disable-pip-version-check -q -r (Join-Path $Root 'packages\dafeiyu-wechat\sidecar\requirements.txt') -i https://pypi.tuna.tsinghua.edu.cn/simple 2>&1 | Select-Object -Last 3
+$env:PYTHONUTF8 = '1'
+Say '检查并安装微信 sidecar 依赖'
+& $pyExe -m pip install --disable-pip-version-check -r (Join-Path $Root 'packages\dafeiyu-wechat\sidecar\requirements.txt') -i https://pypi.tuna.tsinghua.edu.cn/simple
+Assert-ExitCode '微信 Python 依赖安装'
+& $pyExe -c 'import importlib.util, sys; sys.exit(0 if importlib.util.find_spec("wechatauto") else 1)'
+Assert-ExitCode '微信 Python 依赖检测'
 
-    $venv = Join-Path $Root '.dsh\bili-duty\.venv'
-    if (-not (Test-Path (Join-Path $venv 'Scripts\python.exe'))) {
-        Say '创建 bili-duty venv'
-        & $pyExe -m venv $venv
-        $vpy = Join-Path $venv 'Scripts\python.exe'
-        # 必须钉 mcp 1.x：mcp_server.py 用的是 1.x 的 `from mcp.server.fastmcp import FastMCP`，
-        # 装到 2.x 会 ModuleNotFoundError，插件只查 import 还会报 venvReady 假绿；
-        # httpx 是 bilibili-api 的请求库，缺了收藏/搜索会报「缺请求库」。
-        & $vpy -m pip install --disable-pip-version-check -q 'mcp==1.30.0' httpx bilibili-api-python -i https://pypi.tuna.tsinghua.edu.cn/simple 2>&1 | Select-Object -Last 2
-    } else { Ok 'bili-duty venv 已存在' }
+$venv = Join-Path $Root '.dsh\bili-duty\.venv'
+$vpy = Join-Path $venv 'Scripts\python.exe'
+if (-not (Test-Path $vpy)) {
+    Say '创建 bili-duty Python 环境'
+    & $pyExe -m venv $venv
+    Assert-ExitCode '创建 bili-duty Python 环境'
+}
+& $vpy -m pip install --disable-pip-version-check 'mcp==1.30.0' httpx bilibili-api-python -i https://pypi.tuna.tsinghua.edu.cn/simple
+Assert-ExitCode 'B 站 Python 依赖安装'
+& $vpy -c 'from mcp.server.fastmcp import FastMCP; import httpx, bilibili_api'
+Assert-ExitCode 'B 站 Python 依赖检测'
+
+# 只有服务器版才安装 SSH 和注册机器级开机任务；普通电脑不改变这些系统设置。
+$releaseTarget = 'Local'
+$releaseFile = Join-Path (Split-Path $PayloadDir -Parent) 'RELEASE.json'
+if (Test-Path $releaseFile) {
+    $releaseData = Get-Content $releaseFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($releaseData.target -eq 'Server') { $releaseTarget = 'Server' }
 }
 
 # ---------------------------------------------------------------- 8. OpenSSH
+if ($releaseTarget -eq 'Server') {
 $sshd = Get-Service sshd -ErrorAction SilentlyContinue
 if (-not $sshd) {
     $zip = Join-Path $PayloadDir 'installers\OpenSSH-Win64.zip'
@@ -280,18 +391,19 @@ if (Get-Service sshd -ErrorAction SilentlyContinue) {
     Start-Service sshd -ErrorAction SilentlyContinue
     Ok 'sshd 已启动'
 }
+}
 
 # ---------------------------------------------------------------- 9. 计划任务
 $startPs1 = Join-Path $Root 'dafeiyu.ps1'
 $dshBin = 'C:\Program Files\nodejs\node_modules\@deepseek-ai\dsh\lib\bin.js'
 if (-not (Test-Path $dshBin)) {
     Say '安装机器级 DSH（Program Files，任何账号都能解析）'
-    & $npmCmd install -g '@deepseek-ai/dsh@0.2.2-rc.5' --prefix 'C:\Program Files\nodejs' --registry=https://registry.npmmirror.com --no-audit --no-fund 2>&1 | Select-Object -Last 2
+    & $npmCmd install -g '@deepseek-ai/dsh@0.2.2-rc.5' --prefix 'C:\Program Files\nodejs' --registry=https://registry.npmmirror.com --no-audit --no-fund
+    Assert-ExitCode 'DSH 安装'
 }
-# 清掉可能残留的 SYSTEM npx 半成品缓存：QQ 适配器以 SYSTEM 运行时曾因此起不来 Agent
-$badNpx = 'C:\Windows\System32\config\systemprofile\AppData\Local\npm-cache\_npx'
-if (Test-Path $badNpx) { Remove-Item $badNpx -Recurse -Force -ErrorAction SilentlyContinue; Ok '已清理 SYSTEM npx 缓存' }
+if (-not (Test-Path $dshBin)) { throw 'DSH 安装后仍未找到入口。' }
 
+if ($releaseTarget -eq 'Server') {
 $dshStarter = Join-Path $Root 'deploy\windows\start-dsh.ps1'
 $starterBody = @"
 `$env:DSH_HOME = '$Root\.dsh'
@@ -309,7 +421,10 @@ Ok '计划任务已注册（DaFeiYu / DaFeiYu-DSH）'
 
 # 微信通道必须在「已登录的交互桌面会话」里跑：UIA 看不到别的 session 的窗口。
 # 开机任务（SYSTEM，session 0）会跳过微信（见 dafeiyu.ps1 的 session 0 判断），
-# 由下面两个任务在用户登录后补齐；watchdog 每 2 分钟看一次 /health，不健康就重启 8082/8083。
+# 由登录任务在用户登录后补齐。
+# 看护任务（DaFeiYu-WeChat-Watchdog）默认**不装**：它每 N 分钟检查一次，
+# 真重启起来会把微信窗口拉到前台、打断正在用电脑的人。需要时用
+# -WithWeChatWatchdog 打开，或事后跑 deploy\windows\wechat-watchdog.ps1 -Install。
 $wechatRun = Join-Path $Root 'deploy\windows\wechat-run.cmd'
 $wechatWatchdog = Join-Path $Root 'deploy\windows\wechat-watchdog.ps1'
 if ((Test-Path $wechatRun) -and (Test-Path $wechatWatchdog)) {
@@ -320,49 +435,71 @@ if ((Test-Path $wechatRun) -and (Test-Path $wechatWatchdog)) {
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
         Register-ScheduledTask -TaskName 'DaFeiYu-WeChat' -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
             -Description '登录后在交互桌面会话拉起微信 sidecar(8082)/适配器(8083)：UIA 不能跨 session' -Force | Out-Null
+        Ok '微信计划任务已注册（DaFeiYu-WeChat）'
 
-        $action2 = New-ScheduledTaskAction -Execute 'powershell.exe' `
-            -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $wechatWatchdog) -WorkingDirectory $Root
-        $trigger2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) `
-            -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 3650)
-        $settings2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
-        Register-ScheduledTask -TaskName 'DaFeiYu-WeChat-Watchdog' -Action $action2 -Trigger $trigger2 -Principal $principal -Settings $settings2 `
-            -Description '每 2 分钟检查微信 sidecar；不健康就重启 8082/8083（仅登录桌面会话运行）' -Force | Out-Null
-        Ok '微信计划任务已注册（DaFeiYu-WeChat / DaFeiYu-WeChat-Watchdog）'
+        if ($WithWeChatWatchdog) {
+            Say ("安装微信看护任务（可选，每 {0} 分钟）…" -f $WatchdogMinutes)
+            & $wechatWatchdog -Install -IntervalMinutes $WatchdogMinutes
+            if (-not $?) { Warn '微信看护任务注册失败，可用 wechat-watchdog.ps1 -Install 手工重试' }
+            else { Ok '微信看护任务已启用（DaFeiYu-WeChat-Watchdog）' }
+        } else {
+            $stale = Get-ScheduledTask -TaskName 'DaFeiYu-WeChat-Watchdog' -ErrorAction SilentlyContinue
+            if ($stale) {
+                & $wechatWatchdog -Uninstall
+                Ok '已移除旧的微信看护任务（本版默认不启用）'
+            } else {
+                Ok '微信看护任务未启用（可选；-WithWeChatWatchdog 打开）'
+            }
+        }
     } catch {
         Warn "微信计划任务注册失败：$($_.Exception.Message)（登录后可手工跑 deploy\windows\wechat-run.cmd）"
     }
 } else {
     Warn '缺少 wechat-run.cmd / wechat-watchdog.ps1，跳过微信计划任务'
 }
+}
 
 # ---------------------------------------------------------------- 10. 桌面快捷方式
-$desk = 'C:\Users\Administrator\Desktop'
+$desk = $DesktopPath
+if (-not (Test-Path -LiteralPath $desk -PathType Container)) { throw "无法找到用户桌面：$desk" }
 if (Test-Path $desk) {
     $ws = New-Object -ComObject WScript.Shell
-    function New-Lnk($name, $target, $wd, $desc) {
+    function New-Lnk($name, $target, $wd, $desc, $arguments = '') {
         $p = Join-Path $desk $name
+        if (Test-Path -LiteralPath $p) {
+            $base = [IO.Path]::GetFileNameWithoutExtension($name)
+            $extension = [IO.Path]::GetExtension($name)
+            $number = 2
+            do { $p = Join-Path $desk ("{0} ({1}){2}" -f $base, $number, $extension); $number++ } while (Test-Path -LiteralPath $p)
+            Warn "桌面已有同名文件，改为创建：$p"
+        }
         $s = $ws.CreateShortcut($p)
         $s.TargetPath = $target
         if ($wd) { $s.WorkingDirectory = $wd }
         if ($desc) { $s.Description = $desc }
+        if ($arguments) { $s.Arguments = $arguments }
         $s.Save()
     }
     function New-Url($name, $url) {
-        [System.IO.File]::WriteAllText((Join-Path $desk $name), "[InternetShortcut]`r`nURL=$url`r`n", [System.Text.Encoding]::ASCII)
+        $path = Join-Path $desk $name
+        if (Test-Path -LiteralPath $path) { Warn "桌面已有 $name，未覆盖"; return }
+        [System.IO.File]::WriteAllText($path, "[InternetShortcut]`r`nURL=$url`r`n", [System.Text.Encoding]::ASCII)
     }
 
     $qq = Join-Path $Root '.dsh\downloads\qq-rescue-2026-12-05\QQ_9.9.35_260902_x64_01.exe'
     if (Test-Path $qq) { New-Lnk 'QQ-9.9.35-install.lnk' $qq (Split-Path $qq) 'QQ 9.9.35.52892 - do not upgrade' }
     $wx = Join-Path $Root '_installers\WeChatWin_4.2.1.exe'
     if (Test-Path $wx) { New-Lnk 'WeChat-4.2.1-install.lnk' $wx (Split-Path $wx) 'WeChat 4.2.1' }
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $startArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$launcher`" -Action start"
+    New-Lnk '大肥鱼 启动.lnk' $powershell $Root '启动大肥鱼' $startArgs
     New-Url 'DaFeiYu-Panel.url' 'http://127.0.0.1:8790'
     New-Lnk 'DaFeiYu-folder.lnk' $Root $Root 'DaFeiYu root'
     Ok '桌面快捷方式已创建'
 }
 
 # ---------------------------------------------------------------- 11. 启动
-if (-not $NoStart) {
+if (-not $NoStart -and $releaseTarget -eq 'Server') {
     Say '启动服务…'
     schtasks /run /tn DaFeiYu 2>&1 | Out-Null
     schtasks /run /tn DaFeiYu-DSH 2>&1 | Out-Null
@@ -389,9 +526,7 @@ Write-Host '================ 安装完成 ================' -ForegroundColor Gre
 Write-Host "项目目录 : $Root"
 Write-Host "日志目录 : $Root\logs"
 Write-Host ''
-Write-Host '接下来（需要人工扫码，脚本代替不了）：' -ForegroundColor Yellow
-Write-Host '  1) 双击桌面 QQ-9.9.35-install.lnk 安装并登录（不要升级到 9.9.37+）'
-Write-Host '  2) 双击桌面 WeChat-4.2.1-install.lnk 安装并扫码登录'
-Write-Host '  3) 在 RDP 桌面里再跑一次启动，让 GUI 通道进交互会话：'
-Write-Host "     PsExec64.exe -i 2 -d -u Administrator -p <密码> powershell -File `"$Root\dafeiyu.ps1`" -Action start -Quiet"
+Write-Host '接下来：在当前用户桌面双击「大肥鱼 启动」。' -ForegroundColor Yellow
+Write-Host 'QQ / 微信客户端、扫码登录与模型密钥需要按实际情况完成；这些无法由安装器代替。'
+Write-Host '安装包中的 npm / Python 包需要联网下载。'
 Write-Host ''

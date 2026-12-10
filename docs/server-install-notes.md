@@ -208,7 +208,7 @@ powershell -ExecutionPolicy Bypass -File C:\DaFeiYu-Setup\setup\apply-patches.ps
 | --- | --- | --- |
 | 1 | B站日报 / 评论的 QQ 推送静默停发（桥照样打印「已启用」） | `dafeiyu-qq/src/cli.ts` 把报告目录写死 `d:/DaFeiYu/...`；改成从 `repoRoot` 派生 |
 | 2 | 刷B站/值班 Agent 没有工具（`venvReady:true` 是假绿） | venv 里装到 `mcp 2.x`，`mcp_server.py` 用的是 1.x 的 `from mcp.server.fastmcp`；**安装器**改为钉 `mcp==1.30.0` + `httpx` |
-| 3 | 微信通道起不来 / 重启后不回 | SYSTEM 开机任务在 session 0，UIA 看不到桌面微信。`dafeiyu.ps1` 在 session 0 跳过微信、新增 `-Action wechat`；**安装器**新增计划任务 `DaFeiYu-WeChat`（登录时、交互会话）与 `DaFeiYu-WeChat-Watchdog`（每 2 分钟看 `/health`，不健康重启 8082/8083） |
+| 3 | 微信通道起不来 / 重启后不回 | SYSTEM 开机任务在 session 0，UIA 看不到桌面微信。`dafeiyu.ps1` 在 session 0 跳过微信、新增 `-Action wechat`；**安装器**新增计划任务 `DaFeiYu-WeChat`（登录时、交互会话）；看护任务 `DaFeiYu-WeChat-Watchdog` 改为**可选、默认不装**（见 2.22） |
 | 4 | 同一条微信消息被重复回复/重复点评 | sidecar 只等 20s ACK，Agent 常跑几十秒 → 超时重放；`control.ts` 改成先 ACK、后台串行处理 |
 | 5 | RDP 断开期间微信「收到了但没回」 | UIA 操作在窗口切换期永久卡住并占住 GUI 锁；sidecar 六处临界区改限时抢锁（120s 超时报忙），单次操作超 300s 自行退出（`_gui_guard` / `_start_gui_watchdog`），watchdog 任务兜底 |
 | 6 | 微信发图出现 `[st…]` / `[表情包:x]` 字面 | 微信侧 `nekowhale/kit.ts` 是旧拷贝：未命中的标记 `continue` 前没推进位置，标记漏进正文；改为丢弃 + warn，出站再剥一遍，发图失败不再发字面 |
@@ -217,8 +217,30 @@ powershell -ExecutionPolicy Bypass -File C:\DaFeiYu-Setup\setup\apply-patches.ps
 另外：**所有含中文的 `.ps1` 统一加了 UTF-8 BOM**。Windows PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 读，
 `deploy\windows\backup.ps1`、`install-deps.ps1`、`package-for-server.ps1` 在 5.1 下会直接 ParserError（已实测）。
 
----
+### 2.22 微信看护任务（每 N 分钟检查）改为可选、默认不装
+原来安装器无条件注册 `DaFeiYu-WeChat-Watchdog`（每 2 分钟看一次 `/health`）。它的重启动作会把微信窗口拉到前台，
+正在用电脑的人会被反复打断，因此改成：
 
+- **默认不装**；要装加 `-WithWeChatWatchdog`（可配 `-WatchdogMinutes`，默认 5 分钟）。
+- 已经装过旧版本的，重装时若没带这个开关，会顺手把旧任务**移除**。
+- **面板上也能开关**：总览页「微信看护（可选）」卡片（8790），勾选/取消即可（要 sudo 密码，动作落审计），还能改间隔。
+
+  ```powershell
+  # 关掉（就是这条在打断你）
+  powershell -ExecutionPolicy Bypass -File C:\DaFeiYu\deploy\windows\wechat-watchdog.ps1 -Uninstall
+  # 打开（默认 5 分钟一次）
+  powershell -ExecutionPolicy Bypass -File C:\DaFeiYu\deploy\windows\wechat-watchdog.ps1 -Install -IntervalMinutes 5
+  # 看现在有没有开
+  powershell -ExecutionPolicy Bypass -File C:\DaFeiYu\deploy\windows\wechat-watchdog.ps1 -Status
+  ```
+
+- 即使开着，也不再每 2 分钟折腾：
+  - 连续 **2 次**不健康才重启，重启后 **15 分钟**内不再动（`-CooldownMinutes`）；
+  - `Weixin.exe` 没在跑时直接跳过（当作你主动关了微信，不抢焦点）；
+  - 放一个空文件 `data\wechat\watchdog-paused` 可临时暂停，不用动任务；
+  - 任务用 `wscript + wechat-watchdog.vbs` 启动，**完全无窗口**（`-WindowStyle Hidden` 仍会闪一下）。
+
+---
 ## 3. 一键安装包应该做什么
 
 目标：**双击一次 = 装完**。设计成一个文件夹（或自解压包），内含：
@@ -243,7 +265,7 @@ DaFeiYu-Setup\
 6. npm registry 指向 npmmirror → 四个包 + panel/web 各 `npm install`
 7. `pip install -r sidecar\requirements.txt`（`PYTHONUTF8=1`）；建 bili-duty venv 并装 `mcp==1.30.0`（**不能装 2.x**）+ `httpx` + `bilibili-api-python`
 8. 离线装 OpenSSH（zip → install-sshd.ps1），并修 `administrators_authorized_keys`
-9. 建计划任务：`DaFeiYu`（开机）、`DaFeiYu-DSH`（开机）、`DaFeiYu-Interactive`、`DaFeiYu-WeChat`（登录时，交互会话）、`DaFeiYu-WeChat-Watchdog`（每 2 分钟）
+9. 建计划任务：`DaFeiYu`（开机）、`DaFeiYu-DSH`（开机）、`DaFeiYu-Interactive`、`DaFeiYu-WeChat`（登录时，交互会话）；`DaFeiYu-WeChat-Watchdog` 仅在 `-WithWeChatWatchdog` 时安装
 10. 桌面快捷方式：安装 QQ / 安装微信 / 控制面板 / DSH（带 token）/ 项目目录
 11. 起服务，跑 `dafeiyu.ps1 -Action check`，打印 8 个端口结果
 12. 输出「下一步」：装 QQ 9.9.35（勿升级）、装微信 4.2.1、扫码登录、跑一次 interactive 启动
