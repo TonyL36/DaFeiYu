@@ -51,7 +51,13 @@ DSH 已预配置为默认走 `dafeiyu-router` 代理——你不需要手动选�
 |---|---|---|
 | 短闲聊、简单问答 | L1 | 智谱 `glm-4.7-flash`（免费） |
 | 看图/表情 | L1 | 智谱 `glm-4.6v-flash`（免费） |
-| 含「写代码/总结/分析」等关键词、长文本、需工具 | L2 | yuyu 网关 `deepseek-v4.1-flash`（429/5xx 降级 DeepSeek 官方 `deepseek-chat`） |
+| 含「写代码/总结/分析」等关键词、长文本、需工具 | L2 | yuyu 网关 `deepseek-v4.1-flash` |
+
+**降级顺序**（`src/route.ts` 的 `fallbackChain`）：
+
+- L1 失败（智谱 429/5xx）→ 先升到 L2：yuyu 通用 → yuyu 编码 → **最后**才是 DeepSeek 官方兜底；
+- L2 失败 → yuyu 编码/通用轮流 → DeepSeek 官方兜底，**不降回 L1**（复杂任务被免费小模型悄悄答掉比报错更难发现）；
+- `deepseek-fallback` 带 `terminal: true`，永远排在链尾；视觉模型只接图片，文本请求不会甩给它。
 
 ### 3. 验证
 

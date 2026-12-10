@@ -218,10 +218,10 @@ export function RouterView() {
 
       <Card title="兜底说明" sub="按 providers.yml 的 priority 自动降级，不在这里选">
         <p className="muted small">
-          当 L2 供应商返回 429 / 5xx 时，路由会按「同类别 → 同档 → 另一档」的顺序自动降级；
-          <code>deepseek-fallback</code>（DeepSeek 官方 deepseek-chat）在 providers.yml 里 priority=10，
-          排在 yuyu 之后，作为最后兜底。想改兜底顺序或供应商，编辑
-          <code> dafeiyu.providers.yml</code> 后重启路由。
+          L1 失败（智谱 429/5xx）会<strong>先升到 L2</strong>：yuyu 通用 → yuyu 编码 → 最后才是 DeepSeek 官方；
+          L2 失败不会降回 L1。带 <code>terminal</code> 标记的供应商（现在只有
+          <code>deepseek-fallback</code>）永远排在链尾。想改顺序或换供应商，编辑
+          <code> dafeiyu.providers.yml</code> 后重启路由（<code>scripts\restart-service.ps1 -Service router</code>）。
         </p>
       </Card>
     </div>

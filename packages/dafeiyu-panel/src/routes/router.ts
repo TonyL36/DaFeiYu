@@ -33,6 +33,8 @@ export interface ProviderView {
   priority: number | null;
   enabled: boolean;
   hasKey: boolean;
+  /** 降级链的最后一站（DeepSeek 官方），面板里只作展示。 */
+  terminal?: boolean;
 }
 
 export interface SelectionPatch {

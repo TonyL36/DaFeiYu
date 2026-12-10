@@ -12,6 +12,11 @@ export interface ProviderConfig {
   category?: Category;
   priority?: number;
   enabled?: boolean;
+  /**
+   * 终端的「官方兜底」：降级链里永远排在最后，不会插到别的供应商前面。
+   * 用于 DeepSeek 官方这类「有额度就说、没额度才认输」的兜底家（2026-12-10 加）。
+   */
+  terminal?: boolean;
 }
 
 export interface Registry {
