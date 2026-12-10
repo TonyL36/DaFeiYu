@@ -312,6 +312,14 @@ async function startListener(): Promise<void> {
     return;
   }
   if (!(await probe())) return;
+  // 先把机器人自己的身份拿到再起 listener：listener 刚启动时可能读到自己发的旧消息，
+  // selfWxid 还是空的话会被当成「别人发的」处理（重启后自问自答的根因）。
+  try {
+    const me = await sidecar.self();
+    if (me) adapter.applySelf(me);
+  } catch (err) {
+    console.warn(`[dafeiyu-wechat] 启动前读取自身份失败（先继续）：${(err as Error).message}`);
+  }
   try {
     const ok = await sidecar.listenerStart();
     console.log(`[dafeiyu-wechat] listener ${ok ? "已启动" : "启动失败（sidecar 返回 false）"}`);

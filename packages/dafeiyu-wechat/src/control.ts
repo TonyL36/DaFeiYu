@@ -94,7 +94,10 @@ function assertLocalOrigin(req: IncomingMessage): void {
   }
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(
+  req: IncomingMessage,
+  options: { optional?: boolean } = {},
+): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -104,7 +107,10 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     chunks.push(buf);
   }
   const text = Buffer.concat(chunks).toString("utf8").trim();
-  if (!text) throw new ControlError(400, "请求体不能为空");
+  if (!text) {
+    if (options.optional) return {};
+    throw new ControlError(400, "请求体不能为空");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -285,8 +291,26 @@ export function startControlServer(options: ControlServerOptions): StartResult |
       }
 
       case "POST /internal/gewu/check": {
-        // 手动查漏：回扫格物班群消息，把漏掉的心得补录 + 补点评。
-        const result = await adapter.checkGewu();
+        // 手动查漏：回扫格物班群消息，把漏掉的心得补录；补点评只给 10 分钟内的。
+        // 可带 {"since": 10 位 Unix 秒} 指定回扫起点（一次性补历史，不推进水位）。
+        const body = await readJsonBody(req, { optional: true });
+        const sinceRaw = Number(body.since ?? 0);
+        const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : undefined;
+        // 跟实时 ingest 排同一条队：查漏也在读改写 archive.json，
+        // 不串行会和刚进来的新心得互相覆盖（sentAt 被写丢过）。
+        const run = ingestChain.then(() => adapter.checkGewu({ since }));
+        ingestChain = run.catch(() => {});
+        const result = await run;
+        sendJson(res, 200, result);
+        return;
+      }
+
+      case "POST /internal/gewu/backfill": {
+        // 补发某天「有点评但没发进群」的点评（按群限流，一次最多 5 条）。
+        const body = await readJsonBody(req);
+        const date = String(body.date ?? "").trim();
+        if (!date) throw new ControlError(400, "date 不能为空（如 2026年12月8日）");
+        const result = await adapter.backfillGewu(date, Number(body.max ?? 2));
         sendJson(res, 200, result);
         return;
       }

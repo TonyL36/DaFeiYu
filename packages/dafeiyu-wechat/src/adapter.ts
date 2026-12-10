@@ -20,6 +20,7 @@ import type { HistoryStore } from "./history";
 import type { MemoryStore } from "./memory";
 import type { ContactBook } from "./contacts";
 import type { GroupPluginRegistry } from "./plugins";
+import { GEWU_FRESH_WINDOW_MS } from "./gewu";
 import type { GewuService } from "./gewu";
 import { toPlainText, splitForWeChat } from "./format";
 import {
@@ -46,6 +47,9 @@ import { resolveProfileMemo } from "./profile";
 
 /** 群聊共享一段记忆、多人交错，回放窗口给宽一点（对齐 QQ 侧）。 */
 export const GROUP_HISTORY_MESSAGES = 24;
+
+/** 群内 @ / 触发词：机器人自己的常用称呼（除了账号昵称）。 */
+const BOT_ALIASES = ["大肥鱼", "肥鱼", "鱼鱼"];
 
 /** 幂等键保留上限（防止长时间运行 map 无限增长）。 */
 const SEEN_LIMIT = 2000;
@@ -323,9 +327,11 @@ export class WeChatAdapter implements Channel {
     this.log = options.log ?? ((message: string) => console.log(message));
     this.now = options.now ?? (() => Date.now());
     this.self = options.self ?? null;
-    this.selfNicknames = options.selfNicknames ?? [
+    this.selfNicknames = [
+      ...(options.selfNicknames ?? []),
       ...(this.self?.nick ? [this.self.nick] : []),
       ...(options.config.selfNicknames ?? []),
+      ...BOT_ALIASES,
     ];
     // 以启动时刻作为「最后在线」初值：从未探活成功时，面板看到的是「从启动起就没连上」。
     this.lastOnlineAt = this.now();
@@ -360,6 +366,7 @@ export class WeChatAdapter implements Channel {
     this.selfNicknames = [
       ...(self?.nick ? [self.nick] : []),
       ...(this.config.selfNicknames ?? []),
+      ...BOT_ALIASES,
     ];
   }
 
@@ -414,10 +421,12 @@ export class WeChatAdapter implements Channel {
   }
 
   /**
-   * 查漏：只回扫「上次查漏之后」的新消息（幂等，已归档的自动跳过），
-   * 把漏掉的「读书践行心得」补录 + 补点评。首次调用只记录当前时间、不回扫。
+   * 查漏：回扫「上次查漏之后」的新消息（幂等，已归档的自动跳过），
+   * 把漏掉的「读书践行心得」补录进 archive。
+   * 补点评只给「心得发出 10 分钟内」的；更早的只补录，不点评、不往群里发。
+   * 带 `since` 时按指定起点回扫（一次性补历史），且不推进水位。
    */
-  async checkGewu(): Promise<{
+  async checkGewu(options: { since?: number } = {}): Promise<{
     ok: boolean;
     scanned: number;
     archived: number;
@@ -429,7 +438,8 @@ export class WeChatAdapter implements Channel {
     const groupId = this.gewu.groupId();
     const state = this.gewu.loadState();
     const nowSec = Math.floor(Date.now() / 1000);
-    if (state.lastCheckAt === 0) {
+    const pinned = Number.isFinite(options.since) && (options.since ?? 0) > 0;
+    if (!pinned && state.lastCheckAt === 0) {
       // 首次：只把「现在」记为水位，不回扫（用户要求本次不必再扫）。
       this.gewu.saveState({ lastCheckAt: nowSec });
       return {
@@ -440,7 +450,7 @@ export class WeChatAdapter implements Channel {
         lastCheckAt: nowSec,
       };
     }
-    const since = state.lastCheckAt;
+    const since = pinned ? Math.floor(options.since as number) : state.lastCheckAt;
     const before = this.gewu.loadArchive().entries.length;
     const rows = await this.sidecar.messages(groupId, 500, 0);
     if (rows.length === 0) {
@@ -448,16 +458,43 @@ export class WeChatAdapter implements Channel {
     }
     // 只处理 createTime 晚于上次查漏截止的消息
     const fresh = rows.filter((r) => r.createTime > since);
+    // 补点评只给「心得发出 10 分钟内」的：更早的只补录归档，不点评、也不往群里发。
+    // （用户 2026-12-09 的规矩：查漏补的点评不发送，超出十分钟的只记录。）
+    const now = Date.now();
     let scanned = 0;
     const details: string[] = [];
     for (const row of fresh) {
       const text = stripSenderPrefix(row.content).trim();
       if (!text) continue;
       scanned++;
+      const ageMs = now - row.createTime * 1000;
+      const allowComment = ageMs >= 0 && ageMs <= GEWU_FRESH_WINDOW_MS;
       try {
-        const r = await this.gewu.ingest({ session: groupId, senderName: row.senderName ?? "", text });
+        const r = await this.gewu.ingest({
+          session: groupId,
+          senderName: row.senderName ?? "",
+          text,
+          comment: allowComment,
+        });
+        const who = row.senderName || row.senderWxid || "?";
         if (r.handled && (r.action === "gewu-archived" || r.action === "gewu-replied")) {
-          details.push(`补录：${row.senderName || row.senderWxid || "?"}`);
+          details.push(allowComment ? `补录并点评：${who}` : `只补录（超 10 分钟不点评）：${who}`);
+        }
+        // 补发也只限 10 分钟内的；历史心得留在本地，不往群里发。
+        if (allowComment && r.handled && r.reply && !r.sent) {
+          if (!this.checkGroupRateLimit(groupId)) {
+            details.push("已触发群限流，剩余补回复留到下次查漏");
+            break;
+          }
+          const sent = await this.send({ scene: "group", id: groupId }, r.reply);
+          if (sent.ok) {
+            this.gewu.markSent(r.entryId);
+            this.recordGroupReply(groupId);
+            details.push(`补回复：${who}`);
+          } else {
+            details.push(`补录成功但回复失败：${sent.reason ?? "未知原因"}`);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 3000));
         }
       } catch (err) {
         details.push(`失败：${(err as Error).message}`);
@@ -465,11 +502,58 @@ export class WeChatAdapter implements Channel {
     }
     const after = this.gewu.loadArchive().entries.length;
     const archived = Math.max(0, after - before);
-    this.gewu.saveState({ lastCheckAt: nowSec });
+    // 指定起点的「补历史」不推进水位：下次正式查漏还从原水位走。
+    if (!pinned) this.gewu.saveState({ lastCheckAt: nowSec });
     if (archived === 0) {
-      details.push(`回扫了上次截止之后的 ${scanned} 条消息，没有发现漏掉的心得。`);
+      details.push(`回扫了 ${scanned} 条消息，没有发现漏掉的心得。`);
     }
-    return { ok: true, scanned, archived, details, lastCheckAt: nowSec };
+    if (pinned) {
+      details.push("本次按指定起点回扫，查漏水位没动；补点评只给 10 分钟内的心得，更早的只补录。");
+    }
+    return {
+      ok: true,
+      scanned,
+      archived,
+      details,
+      lastCheckAt: pinned ? state.lastCheckAt : nowSec,
+    };
+  }
+
+  /**
+   * 补发某天「有点评但没发进群」的点评（按群限流，分批）。
+   * 场景：历史上点评只写进 archive，群里一条没发；用这个把今天/指定日期补齐。
+   */
+  async backfillGewu(
+    date: string,
+    max = 2,
+  ): Promise<{ ok: boolean; sent: number; remaining: number; details: string[] }> {
+    if (!this.gewu) return { ok: false, sent: 0, remaining: 0, details: ["gewu 未启用"] };
+    const groupId = this.gewu.groupId();
+    const pending = this.gewu.unsent(date);
+    const details: string[] = [];
+    let sent = 0;
+    const limit = Math.max(1, Math.min(5, Number(max) || 2));
+    for (const entry of pending.slice(0, limit)) {
+      if (!this.checkGroupRateLimit(groupId)) {
+        details.push("群限流，剩余留到下次");
+        break;
+      }
+      try {
+        const resp = await this.send({ scene: "group", id: groupId }, entry.comment);
+        if (resp.ok) {
+          this.gewu.markSent(entry.id);
+          this.recordGroupReply(groupId);
+          sent++;
+          details.push(`已发：${entry.name}`);
+        } else {
+          details.push(`失败 ${entry.name}：${resp.reason ?? "未知原因"}`);
+        }
+      } catch (err) {
+        details.push(`异常 ${entry.name}：${(err as Error).message}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+    return { ok: true, sent, remaining: this.gewu.unsent(date).length, details };
   }
 
   /** 群是否在白名单：直接按群 id 或按群名（白名单支持填群名）。 */
@@ -735,6 +819,9 @@ export class WeChatAdapter implements Channel {
     // 格物班「读书践行心得」专属机制：完全在常规群闸门之前处理，绝不走大肥鱼那套。
     // ① 心得 → 归档 → 点评 →（配置开启才）引用回复；② 被 @/引用 → 打分 → 同学人设回应；③ 其它忽略。
     if (this.gewu && inbound.scene === "group" && this.gewu.isGewuGroup(message.session)) {
+      this.log(
+        `[dafeiyu-wechat] 格物班收到：${inbound.sender.nickname || inbound.sender.id}（${inbound.text.slice(0, 24)}）`,
+      );
       const gewu = await this.gewu.ingest({
         session: message.session,
         senderName: message.senderName,
@@ -742,11 +829,11 @@ export class WeChatAdapter implements Channel {
       });
       if (gewu.handled) {
         if (gewu.reply) {
-          const sent = await this.send(
-            { scene: "group", id: inbound.groupId!, quote: gewu.quote, quoteNickname: gewu.quoteNickname },
-            gewu.reply,
-          );
+          // quote / @ 在 UIA 里都会卡死（2026-12-08 实测 >90s，小屏/console 会话尤其明显）；
+          // 点评正文本身已经以「某某老师，…」开头，直接纯文本发，稳定且不显得生硬。
+          const sent = await this.send({ scene: "group", id: inbound.groupId! }, gewu.reply);
           this.log(`[dafeiyu-wechat] 格物班 ${gewu.action}：${inbound.sender.id}`);
+          if (sent.ok) this.gewu.markSent(gewu.entryId);
           return sent.ok
             ? { action: "replied", reply: gewu.reply }
             : { action: "failed", reason: sent.reason };
@@ -755,9 +842,11 @@ export class WeChatAdapter implements Channel {
         return { action: "gewu-archived" };
       }
 
-      // 非心得：被 @ 或被引用才打分决定回不回，用「同学」人设，不走大肥鱼 Agent。
+      // 非心得：被 @ / 被引用 / 带触发词（大肥鱼/肥鱼/鱼鱼/）才打分决定回不回，用「同学」人设。
+      const stripped = stripTriggerPrefix(inbound.text, this.config.groupTriggers);
+      const byPrefix = stripped.triggered;
       const quoted = inbound.quotesSelf === true;
-      if (!inbound.mentionsSelf && !quoted) {
+      if (!inbound.mentionsSelf && !quoted && !byPrefix) {
         return { action: "ignored-group-not-triggered" };
       }
       const scored = scoreGroupMessage(inbound, this.config.groupTriggers);
@@ -771,7 +860,7 @@ export class WeChatAdapter implements Channel {
         this.log(`[dafeiyu-wechat] 格物班触发限流，跳过`);
         return { action: "rate-limited" };
       }
-      const reply = await this.gewu.replyToMention(inbound.text, inbound.sender.nickname);
+      const reply = await this.gewu.replyToMention(byPrefix ? stripped.text : inbound.text, inbound.sender.nickname);
       if (!reply) {
         return { action: "failed", reason: "同学人设未产出回复" };
       }
